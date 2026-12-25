@@ -12,6 +12,7 @@ import { usePrismLanguage } from "@/hooks/usePrismLanguages";
 import {
   DOCX_PREVIEW_MAX_BYTES,
   HTML_PREVIEW_MAX_BYTES,
+  XLSX_PREVIEW_MAX_BYTES,
   getFileExt,
   isAudioPath,
   isDocumentPreviewPath,
@@ -40,7 +41,9 @@ import { isExternalMarkdownHref, jumpToMarkdownFragment, markdownAppUrlTransform
 import { CodeBlock, MermaidBlock } from "./MermaidBlock";
 import { PlantUmlBlock } from "./PlantUmlBlock";
 import { isPlantUmlLang } from "@/lib/plantuml";
-import { DelimitedTable } from "./DelimitedTable";
+import { CELL, DelimitedTable, GUTTER, GUTTER_WIDTH, OVERSCAN_ROWS, ROW, ROW_HEIGHT } from "./DelimitedTable";
+import { measureColumnWidths, visibleRowRange } from "@/lib/delimited-table";
+import { parseXlsxPreview, XLSX_PREVIEW_MAX_COLS, XLSX_PREVIEW_MAX_ROWS, type XlsxSheetData } from "@/lib/xlsx-preview";
 import { FrontmatterCard } from "./FrontmatterCard";
 import { FileTextEditor } from "./FileTextEditor";
 import { copyText } from "@/lib/clipboard";
@@ -348,6 +351,7 @@ export function lightweightSourceRows(sourceLines: string[], targetLines: FileLi
 // response's Cache-Control, so a counter local to one viewer (1 on every mount)
 // showed a closed and reopened tab's old picture.
 let previewLoads = 0;
+let xlsxPreviewLoads = 0;
 function usePreviewUrl(filePath: string, type: "read" | "preview", sourceSessionId: string | null | undefined, bust: number): string {
   // eslint-disable-next-line react-hooks/exhaustive-deps -- a new `bust` asks for a new load
   return useMemo(() => getFileApiUrl(filePath, type, sourceSessionId, { v: ++previewLoads }), [filePath, type, sourceSessionId, bust]);
@@ -1128,6 +1132,246 @@ function DocumentViewer({ filePath, cwd, sourceSessionId, initialPage, watchEnab
   );
 }
 
+// An .xlsx as its sheets: the workbook is parsed in this browser (exceljs,
+// lib/xlsx-preview.ts), the active sheet as a virtualized table, like the
+// CSV/TSV view's (DelimitedTable's row machinery).
+const EMPTY_XLSX_SHEET: XlsxSheetData = { name: "", rows: [], truncated: false };
+
+function XlsxViewer({ filePath, cwd, sourceSessionId, watchEnabled = true }: Props) {
+  const { t } = useI18n();
+  const [sheets, setSheets] = useState<XlsxSheetData[]>([]);
+  const [activeSheet, setActiveSheet] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const { watching, bust, size, error } = useFileWatch({
+    filePath,
+    sourceSessionId,
+    enabled: watchEnabled,
+    tooLarge: (fileSize) => (fileSize > XLSX_PREVIEW_MAX_BYTES ? t("files.xlsxTooLarge", { limit: "10MB" }) : null),
+    // Its size decides whether a workbook previews at all, watched or not.
+    readMetaAtOnce: true,
+  });
+
+  // Each load gets a URL new to this page, as the media previews do: the
+  // browser would re-show a cached buffer of a closed and reopened file.
+  useEffect(() => {
+    if (error) return;
+    let active = true;
+    setLoading(true);
+    setLoadError(null);
+    fetch(getFileApiUrl(filePath, "read", sourceSessionId, { v: ++xlsxPreviewLoads }))
+      .then((res) => (res.ok ? res.arrayBuffer() : Promise.reject(new Error(`HTTP ${res.status}`))))
+      .then((buffer) => parseXlsxPreview(buffer))
+      .then((parsed) => {
+        if (!active) return;
+        setSheets(parsed.sheets);
+        setActiveSheet(0);
+      })
+      .catch(() => {
+        if (active) setLoadError(t("files.xlsxParseError"));
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => { active = false; };
+  }, [bust, error, filePath, sourceSessionId, t]);
+
+  const sheet = useMemo(() => sheets[activeSheet] ?? EMPTY_XLSX_SHEET, [activeSheet, sheets]);
+  const header = useMemo(() => sheet.rows[0] ?? [], [sheet]);
+  const bodyRows = useMemo(() => sheet.rows.slice(1), [sheet]);
+  const widths = useMemo(() => measureColumnWidths(header, bodyRows), [header, bodyRows]);
+  const totalWidth = useMemo(() => widths.reduce((sum, width) => sum + width, GUTTER_WIDTH), [widths]);
+
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewportHeight, setViewportHeight] = useState(0);
+  useEffect(() => {
+    const element = scrollRef.current;
+    if (!element) return;
+    let frame: number | null = null;
+    const sync = () => {
+      setScrollTop(element.scrollTop);
+      setViewportHeight(element.clientHeight);
+    };
+    const handleScroll = () => {
+      if (frame !== null) return;
+      frame = requestAnimationFrame(() => {
+        frame = null;
+        sync();
+      });
+    };
+    sync();
+    element.addEventListener("scroll", handleScroll, { passive: true });
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(sync);
+    observer?.observe(element);
+    return () => {
+      element.removeEventListener("scroll", handleScroll);
+      observer?.disconnect();
+      if (frame !== null) cancelAnimationFrame(frame);
+    };
+  }, [loading, loadError]);
+
+  const { start, end } = visibleRowRange(bodyRows.length, ROW_HEIGHT, scrollTop - ROW_HEIGHT, viewportHeight, OVERSCAN_ROWS);
+  const rows = [];
+  for (let index = start; index < end; index += 1) {
+    const row = bodyRows[index];
+    rows.push(
+      <div
+        key={index}
+        role="row"
+        aria-rowindex={index + 2}
+        style={{ ...ROW, position: "absolute", top: index * ROW_HEIGHT, left: 0, width: totalWidth }}
+      >
+        <div role="rowheader" style={GUTTER}>{index + 2}</div>
+        {widths.map((width, cellIndex) => {
+          const value = row[cellIndex] ?? "";
+          return (
+            <div key={cellIndex} role="cell" style={{ ...CELL, width }} title={value || undefined}>
+              {value}
+            </div>
+          );
+        })}
+      </div>,
+    );
+  }
+
+  const failed = Boolean(error || loadError);
+  return (
+    <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: 12,
+          padding: "4px 16px",
+          borderBottom: "1px solid var(--border)",
+          fontSize: 11,
+          color: "var(--text-dim)",
+          background: "var(--bg)",
+          flexShrink: 0,
+        }}
+      >
+        <span style={{ fontFamily: "var(--font-mono)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={filePath}>
+          {getRelativeFilePath(filePath, cwd)}
+        </span>
+        <span style={{ marginLeft: "auto" }}>{t("files.xlsxPreview")}</span>
+        {size != null && <span>{formatSize(size)}</span>}
+        <DownloadLink filePath={filePath} sourceSessionId={sourceSessionId} />
+        <span
+          title={watching ? t("i18n.liveSync") : t("i18n.notWatching")}
+          style={{ display: "flex", alignItems: "center", gap: 4, color: watching ? "var(--success)" : "var(--text-dim)", flexShrink: 0 }}
+        >
+          <span
+            style={{
+              width: 7,
+              height: 7,
+              borderRadius: "50%",
+              background: watching ? "var(--success)" : "var(--border)",
+              display: "inline-block",
+              boxShadow: watching ? "0 0 4px var(--success)" : "none",
+            }}
+          />
+          {watching ? "live" : "static"}
+        </span>
+      </div>
+      {sheets.length > 1 && !failed && (
+        <div
+          role="tablist"
+          aria-label={t("files.xlsxSheets")}
+          style={{ display: "flex", gap: 4, padding: "4px 12px", borderBottom: "1px solid var(--border)", background: "var(--bg)", flexShrink: 0, overflowX: "auto" }}
+        >
+          {sheets.map((tab, index) => (
+            <button
+              key={index}
+              type="button"
+              role="tab"
+              aria-selected={index === activeSheet}
+              onClick={() => setActiveSheet(index)}
+              style={{
+                border: "1px solid var(--border)",
+                borderRadius: 4,
+                background: index === activeSheet ? "var(--bg-panel)" : "transparent",
+                color: index === activeSheet ? "var(--text)" : "var(--text-dim)",
+                padding: "2px 10px",
+                fontSize: 11,
+                cursor: "pointer",
+              }}
+            >
+              {tab.name}
+            </button>
+          ))}
+        </div>
+      )}
+      <div ref={scrollRef} style={{ flex: 1, minHeight: 0, overflow: "auto", position: "relative", background: "var(--bg)" }}>
+        {failed ? (
+          <div style={{ height: "100%", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 10, padding: 24, color: "var(--danger)", fontSize: 13, textAlign: "center" }}>
+            {error ?? loadError}
+            <a
+              href={getFileApiUrl(filePath, "download", sourceSessionId)}
+              download={getFileName(filePath)}
+              className="file-viewer-mode-button"
+              style={{ display: "inline-flex", alignItems: "center", border: "1px solid var(--border)", borderRadius: 6, color: "var(--text)", textDecoration: "none" }}
+            >
+              {t("files.download")}
+            </a>
+          </div>
+        ) : loading || sheet.rows.length === 0 ? (
+          <div style={{ padding: 24, color: "var(--text-dim)", fontSize: 12 }}>
+            {loading ? t("i18n.loading") : t("files.xlsxEmpty")}
+          </div>
+        ) : (
+          <>
+            {sheet.truncated && (
+              <div style={{ padding: "4px 12px", background: "var(--bg-panel)", borderBottom: "1px solid var(--border)", fontSize: 11, color: "var(--text-dim)" }}>
+                {t("files.xlsxTruncated", { rows: XLSX_PREVIEW_MAX_ROWS, cols: XLSX_PREVIEW_MAX_COLS })}
+              </div>
+            )}
+            <div
+              role="table"
+              aria-rowcount={bodyRows.length + 1}
+              aria-colcount={header.length}
+              style={{
+                width: totalWidth,
+                minWidth: "100%",
+                fontFamily: "var(--font-mono)",
+                fontWeight: "var(--font-mono-weight)",
+                fontSize: 12,
+                color: "var(--text-muted)",
+                background: "var(--bg)",
+              }}
+            >
+              <div
+                role="row"
+                aria-rowindex={1}
+                style={{
+                  ...ROW,
+                  position: "sticky",
+                  top: 0,
+                  zIndex: 2,
+                  width: totalWidth,
+                  background: "var(--bg-panel)",
+                  color: "var(--text)",
+                  fontWeight: 600,
+                }}
+              >
+                <div role="rowheader" style={GUTTER}>1</div>
+                {widths.map((width, index) => (
+                  <div key={index} role="columnheader" style={{ ...CELL, width }} title={header[index] || undefined}>
+                    {header[index]}
+                  </div>
+                ))}
+              </div>
+              <div style={{ position: "relative", height: bodyRows.length * ROW_HEIGHT }}>
+                {rows}
+              </div>
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function FileViewer({
   filePath,
   cwd,
@@ -1158,6 +1402,9 @@ export function FileViewer({
     return <VideoViewer filePath={filePath} cwd={cwd} sourceSessionId={sourceSessionId} watchEnabled={watchEnabled} />;
   }
   if (isDocumentPreviewPath(filePath)) {
+    if (getFileExt(filePath) === "xlsx") {
+      return <XlsxViewer filePath={filePath} cwd={cwd} sourceSessionId={sourceSessionId} watchEnabled={watchEnabled} />;
+    }
     return <DocumentViewer filePath={filePath} cwd={cwd} sourceSessionId={sourceSessionId} initialPage={initialPage} watchEnabled={watchEnabled} />;
   }
   return (

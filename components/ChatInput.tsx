@@ -54,6 +54,7 @@ import { useI18n } from "@/hooks/useI18n";
 import { useChatAppearance } from "@/hooks/useChatAppearance";
 import { useFontPreferences } from "@/hooks/useFontPreferences";
 import type { ToolPreset } from "@/lib/tool-presets";
+import { useUiProfile } from "@/lib/ui-profile";
 import { SelectorRow } from "./SelectorRow";
 import { ModelSelector, type ModelSelectorOption } from "./ModelSelector";
 import { showCompletionMenu, subscribeUpwardMenuMaxHeight } from "@/lib/composer-menus";
@@ -473,6 +474,9 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
   const { fontSize } = useChatAppearance();
   const { ui: uiFontFamily, uiWeight } = useFontPreferences();
   const isMobile = useIsMobile();
+  // Simple mode hides the model picker and the tool preset from the composer
+  // (lib/ui-profile.ts); the operator sets both, the user just chats.
+  const simple = useUiProfile() === "simple";
   // The controls row under the composer: a finger's 44px on a phone.
   const controlSize = isMobile ? 44 : 32;
   const enterSendMode = useEnterSendMode();
@@ -2713,8 +2717,9 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                 <polyline points="21 15 16 10 5 21" />
               </svg>
             </button>
-            {/* Model selector - visible always, busy while a switch is pending; a switch during a run applies from its next request */}
-            {(modelOptions.length > 0 || model || modelError) && onModelChange && (
+            {/* Model selector - visible always in full mode (busy while a switch is pending; a switch
+                during a run applies from its next request); hidden in simple mode, where the model is fixed. */}
+            {!simple && (modelOptions.length > 0 || model || modelError) && onModelChange && (
               <ModelSelector
                 options={modelOptions}
                 value={model}
@@ -2898,7 +2903,8 @@ export const ChatInput = memo(forwardRef<ChatInputHandle, Props>(function ChatIn
                 )}
               </div>
             )}
-            {!isStreaming && onToolPresetChange && (
+            {/* Tool preset is a power-user control; hidden in simple mode. */}
+            {!simple && !isStreaming && onToolPresetChange && (
               <div ref={toolDropdownRef} style={{
                 // On a phone the menu opens from the strip's right edge, not
                 // the button's: its preset descriptions are wider than the room

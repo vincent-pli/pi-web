@@ -1,9 +1,9 @@
 // #1875: a new session never starts in a folder the sidebar knows is gone.
 // A removed `<repo>-worktrees/` worktree's chat starts in the repository at
 // once (#1880). A gone folder whose repository can't be traced (here a
-// removed plain project folder) opens "Select directory" from New, the
-// project's "+" and Ctrl+Alt+N: Cancel changes nothing, a chosen folder gets
-// the new session. Nothing is sent to a model.
+// removed plain project folder) opens "Select directory" from the project's
+// "+": Cancel changes nothing, a chosen folder gets the new session. Nothing
+// is sent to a model.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -80,7 +80,6 @@ export async function checkMissingCwdNewSession({ browser, base, artifacts, fixt
       page.on(event, (request) => { if (isBrowse(request)) browsing -= 1; });
     }
     const nextFrames = () => page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-    const newButton = page.locator(".sidebar-new-button");
     const picker = page.getByRole("dialog", { name: "Select directory" });
     const selectedHref = () => page.evaluate(() =>
       document.querySelector("#session-sidebar-panel-sessions .session-tree-main[aria-current='true']")?.getAttribute("href") ?? null);
@@ -138,49 +137,30 @@ export async function checkMissingCwdNewSession({ browser, base, artifacts, fixt
       assert.equal(await page.locator(".new-session-hero").count(), 0);
     };
     try {
-      // A removed worktree whose repository is known: New starts there at once.
+      // A removed worktree whose repository is known: the project's "+" starts
+      // there at once (no picker).
       await open(fixture.worktree);
-      assert.equal(await newButton.getAttribute("title"), `New session in ${fixture.worktree.root}`);
-      await newButton.click();
-      await page.waitForURL((url) => url.searchParams.get("cwd") === fixture.worktree.root);
-      await page.locator(".new-session-hero").waitFor({ state: "visible" });
-      assert.equal(await picker.count(), 0);
-
-      // A removed plain project folder: New asks for a folder instead.
-      await open(fixture.plain);
-      assert.equal(await selectedHref(), `?session=${fixture.plain.id}`);
-      assert.equal(await newButton.getAttribute("title"), `${fixture.plain.cwd} no longer exists. Choose a folder for a new session`);
-      assert.equal(await newButton.isEnabled(), true);
-      await newButton.click();
-      await picker.waitFor();
-      await page.screenshot({ path: join(artifacts, `missing-cwd-new-session-${viewport.width}.png`) });
-      await cancelKeeps(fixture.plain, newButton);
-
-      // The project's "+" in its group header does the same. Once the
-      // pointer has left the group its "+" is hidden, so a click's Cancel
-      // gives focus to the group's toggle, as the group's menu does.
-      await showSessions();
-      await groupNew(fixture.plain.cwd);
-      await cancelKeeps(fixture.plain, mobile ? null : group(fixture.plain.cwd).locator("button.session-tree-group-toggle"));
-
-      if (!mobile) {
-        // Ctrl+Alt+N from the composer: focus comes back to it.
-        const input = page.locator(".chat-input-textarea");
-        await input.focus();
-        await page.keyboard.press("Control+Alt+n");
-        await cancelKeeps(fixture.plain, input);
-      }
-
-      // Another project's "+" starts in that project's root at once.
       await showSessions();
       await groupNew(fixture.worktree.root);
       await page.waitForURL((url) => url.searchParams.get("cwd") === fixture.worktree.root);
       await page.locator(".new-session-hero").waitFor({ state: "visible" });
       assert.equal(await picker.count(), 0);
 
+      // A removed plain project folder: the project's "+" asks for a folder
+      // instead. Once the pointer has left the group its "+" is hidden, so a
+      // click's Cancel gives focus to the group's toggle, as the group's menu does.
+      await open(fixture.plain);
+      assert.equal(await selectedHref(), `?session=${fixture.plain.id}`);
+      await showSessions();
+      await groupNew(fixture.plain.cwd);
+      await picker.waitFor();
+      await page.screenshot({ path: join(artifacts, `missing-cwd-new-session-${viewport.width}.png`) });
+      await cancelKeeps(fixture.plain, mobile ? null : group(fixture.plain.cwd).locator("button.session-tree-group-toggle"));
+
       // A chosen folder gets the new session, in that folder's project.
       await open(fixture.plain);
-      await newButton.click();
+      await showSessions();
+      await groupNew(fixture.plain.cwd);
       await pickerSettled();
       await picker.locator("input").first().fill(fixture.chosen);
       await picker.getByRole("button", { name: "Select this folder", exact: true }).click();
@@ -189,14 +169,6 @@ export async function checkMissingCwdNewSession({ browser, base, artifacts, fixt
       await page.locator(".new-session-hero").waitFor({ state: "visible" });
       await page.locator(".new-session-context").getByText("chosen for new session").first().waitFor();
       assert.equal(await page.getByRole("alert").filter({ hasText: "Project folder not found" }).count(), 0);
-      // A folder that exists: New starts there at once.
-      await showSessions();
-      assert.equal(await newButton.getAttribute("title"), `New session in ${fixture.chosen}`);
-      await newButton.click();
-      await page.locator(".new-session-hero").waitFor({ state: "visible" });
-      await nextFrames();
-      assert.equal(await picker.count(), 0);
-      assert.equal(new URL(page.url()).searchParams.get("cwd"), fixture.chosen);
 
       assert.deepEqual(created, [], "no session was created");
       assert.deepEqual((await api("/api/sessions")).sessions.map((session) => session.id).sort(), initialIds);

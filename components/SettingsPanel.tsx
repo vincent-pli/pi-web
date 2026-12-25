@@ -27,6 +27,7 @@ import {
   type ModelsSettingsTarget,
   type SettingsSection,
 } from "@/lib/settings-navigation";
+import { useUiProfile } from "@/lib/ui-profile";
 import { focusModalPanel, listenForPanelEscape } from "@/lib/stacked-dialog";
 import {
   isThinkingExpandedByDefault,
@@ -76,7 +77,7 @@ const QUEUE_MODES = [
   ["all", "settings.queueModeAll"],
 ] as const;
 
-function GeneralSettings({ sessionId, onSessionReloaded, quoteSelectionEnabled, onQuoteSelectionChange }: Pick<Props, "sessionId" | "onSessionReloaded" | "quoteSelectionEnabled" | "onQuoteSelectionChange">) {
+function GeneralSettings({ sessionId, onSessionReloaded, quoteSelectionEnabled, onQuoteSelectionChange, simple }: Pick<Props, "sessionId" | "onSessionReloaded" | "quoteSelectionEnabled" | "onQuoteSelectionChange"> & { simple: boolean }) {
   const { locale, setLocale, supportedLocales, t } = useI18n();
   const { preference, setThemePreference } = useTheme();
   const { width: chatContentWidth, setWidth: setChatContentWidth, fontSize, setFontSize } = useChatAppearance();
@@ -423,7 +424,8 @@ function GeneralSettings({ sessionId, onSessionReloaded, quoteSelectionEnabled, 
               </label>
             </div>
           </div>
-          {QUEUE_MODE_SETTINGS.map(([key, heading]) => (
+          {/* Queue steering is a power-user control; hidden in simple mode. */}
+          {!simple && QUEUE_MODE_SETTINGS.map(([key, heading]) => (
             <div key={key} className="settings-chat-option settings-chat-switch-option" role="radiogroup" aria-label={t(heading)}>
               <span>{t(heading)}</span>
               <div className="settings-send-mode-options">
@@ -445,29 +447,32 @@ function GeneralSettings({ sessionId, onSessionReloaded, quoteSelectionEnabled, 
             </div>
           ))}
         </div>
-        {queueModesError && <p role="alert" className="settings-general-error">{queueModesError}</p>}
+        {!simple && queueModesError && <p role="alert" className="settings-general-error">{queueModesError}</p>}
       </section>
 
-      <section className="settings-general-section">
-        <h3 className="settings-general-heading">{t("settings.notices")}</h3>
-        <div className="settings-chat-options">
-          {NOTICE_SETTING_KEYS.map((key) => (
-            <div key={key} className="settings-chat-option settings-chat-switch-option">
-              <span>{t(`settings.notice.${key}`)}</span>
-              <ConfigSwitch
-                checked={notices?.[key] === true}
-                loading={(notices === null && !noticesError) || noticeSaving === key}
-                disabled={noticeSaving !== null}
-                label={t(`settings.notice.${key}`)}
-                describedBy="settings-notices-description"
-                onChange={(shown) => void toggleNotice(key, shown)}
-              />
-            </div>
-          ))}
-        </div>
-        <p id="settings-notices-description" className="settings-general-description">{t("settings.noticesDescription")}</p>
-        {noticesError && <p role="alert" className="settings-general-error">{noticesError}</p>}
-      </section>
+      {/* LLM-cache/cost diagnostics are technical; hidden in simple mode. */}
+      {!simple && (
+        <section className="settings-general-section">
+          <h3 className="settings-general-heading">{t("settings.notices")}</h3>
+          <div className="settings-chat-options">
+            {NOTICE_SETTING_KEYS.map((key) => (
+              <div key={key} className="settings-chat-option settings-chat-switch-option">
+                <span>{t(`settings.notice.${key}`)}</span>
+                <ConfigSwitch
+                  checked={notices?.[key] === true}
+                  loading={(notices === null && !noticesError) || noticeSaving === key}
+                  disabled={noticeSaving !== null}
+                  label={t(`settings.notice.${key}`)}
+                  describedBy="settings-notices-description"
+                  onChange={(shown) => void toggleNotice(key, shown)}
+                />
+              </div>
+            ))}
+          </div>
+          <p id="settings-notices-description" className="settings-general-description">{t("settings.noticesDescription")}</p>
+          {noticesError && <p role="alert" className="settings-general-error">{noticesError}</p>}
+        </section>
+      )}
 
       <section className="settings-general-section">
         <h3 className="settings-general-heading">{t("settings.sidebar")}</h3>
@@ -508,7 +513,8 @@ function GeneralSettings({ sessionId, onSessionReloaded, quoteSelectionEnabled, 
         <p id="settings-files-placement-description" className="settings-general-description">{t("settings.filesPlacementDescription")}</p>
       </section>
 
-      {shellSettings && (
+      {/* Tool exposure is technical; hidden in simple mode. */}
+      {!simple && shellSettings && (
         <section className="settings-general-section">
           <h3 className="settings-general-heading">{t("settings.builtinTools")}</h3>
           <p id="settings-builtin-tools-description" className="settings-general-description">{t("settings.builtinToolsDescription")}</p>
@@ -530,7 +536,7 @@ function GeneralSettings({ sessionId, onSessionReloaded, quoteSelectionEnabled, 
         </section>
       )}
 
-      {shellSettings?.isWindows && (
+      {!simple && shellSettings?.isWindows && (
         <section className="settings-general-section">
           <h3 className="settings-general-heading">{t("settings.shellTool")}</h3>
           <p className="settings-general-description">{t("settings.shellToolDescription")}</p>
@@ -547,9 +553,12 @@ function GeneralSettings({ sessionId, onSessionReloaded, quoteSelectionEnabled, 
         </section>
       )}
 
-      <section className="settings-general-section">
-        <HttpProxyForm label={t("settings.httpProxy")} />
-      </section>
+      {/* Network proxy is technical; hidden in simple mode. */}
+      {!simple && (
+        <section className="settings-general-section">
+          <HttpProxyForm label={t("settings.httpProxy")} />
+        </section>
+      )}
 
       <section className="settings-general-section">
         <h3 className="settings-general-heading">{t("settings.pushPermission")}</h3>
@@ -713,19 +722,25 @@ export function SettingsPanel({
   onProjectTrustChanged,
 }: Props) {
   const { t } = useI18n();
+  // Simple mode shows only the General section; the technical ones stay
+  // reachable for an operator via `?ui=full` (see lib/ui-profile.ts).
+  const simple = useUiProfile() === "simple";
   const [section, setSection] = useState<SettingsSection>(initialSection);
   const [mountedSections, setMountedSections] = useState<ReadonlySet<SettingsSection>>(
     () => new Set([section]),
   );
   // Which sections need a project is decided once, in lib/settings-navigation.ts.
-  const sections: { id: SettingsSection; label: string; requiresProject: boolean }[] = ([
+  const allSections = ([
     { id: "general", label: t("settings.general") },
     { id: "models", label: t("common.models") },
     { id: "skills", label: t("common.skills") },
     { id: "agents", label: t("common.agents") },
     { id: "plugins", label: t("common.plugins") },
     { id: "mcp", label: t("settings.mcp") },
-  ] as const).map((item) => ({ ...item, requiresProject: settingsSectionRequiresProject(item.id) }));
+  ] as const);
+  const sections: { id: SettingsSection; label: string; requiresProject: boolean }[] = allSections
+    .filter((item) => !simple || item.id === "general")
+    .map((item) => ({ ...item, requiresProject: settingsSectionRequiresProject(item.id) }));
   const sectionRequiresProject = settingsSectionRequiresProject(section);
   const isPhone = useIsMobile();
   const phone = usePhoneSettingsLevel(isPhone, openAtHome);
@@ -791,6 +806,14 @@ export function SettingsPanel({
     setMountedSections((current) => new Set(current).add("general"));
     setLastSettingsSection("general");
   }, [cwd, sectionRequiresProject]);
+
+  // Simple mode has only one section: a deep link into a hidden one lands on
+  // General instead of stranding the page.
+  useEffect(() => {
+    if (!simple || section === "general") return;
+    setSection("general");
+    setLastSettingsSection("general");
+  }, [simple, section]);
 
   const activateSection = (nextSection: SettingsSection) => {
     setMountedSections((current) => new Set(current).add(nextSection));
@@ -911,15 +934,17 @@ export function SettingsPanel({
             </nav>
           )}
           <ConfigDetailNavigationContext.Provider value={detailNavigation}>
-          {sectionHost("general", <GeneralSettings sessionId={sessionId} onSessionReloaded={onSessionReloaded} quoteSelectionEnabled={quoteSelectionEnabled} onQuoteSelectionChange={onQuoteSelectionChange} />)}
-          {sectionHost("models", <ModelsConfig embedded cwd={cwd} onClose={onClose} onDirtyChange={reportModelsDirty} initialTarget={initialSection === "models" ? modelsTarget : null} />)}
+          {sectionHost("general", <GeneralSettings sessionId={sessionId} onSessionReloaded={onSessionReloaded} quoteSelectionEnabled={quoteSelectionEnabled} onQuoteSelectionChange={onQuoteSelectionChange} simple={simple} />)}
+          {/* The technical sections only mount in full mode; simple mode never
+              visits them, and this keeps their heavy setup out of the page. */}
+          {!simple && sectionHost("models", <ModelsConfig embedded cwd={cwd} onClose={onClose} onDirtyChange={reportModelsDirty} initialTarget={initialSection === "models" ? modelsTarget : null} />)}
           {/* Visited sections stay mounted, so the ones whose answer depends on trust take the page's
               status and load again in place when trusting from Settings › MCP changes it. */}
-          {cwd && sectionHost("skills", <SkillsConfig embedded key={cwd} cwd={cwd} trust={projectTrust} onClose={onClose} />)}
-          {cwd && sectionHost("agents", <AgentsConfig embedded key={cwd} cwd={cwd} sessionId={sessionId} trust={projectTrust} onClose={onClose} onReloaded={onSessionReloaded} onDirtyChange={reportAgentsDirty} />)}
-          {cwd && sectionHost("plugins", <PluginsConfig embedded key={cwd} cwd={cwd} sessionId={sessionId} trust={projectTrust} onClose={onClose} onReloaded={onSessionReloaded} />)}
+          {!simple && cwd && sectionHost("skills", <SkillsConfig embedded key={cwd} cwd={cwd} trust={projectTrust} onClose={onClose} />)}
+          {!simple && cwd && sectionHost("agents", <AgentsConfig embedded key={cwd} cwd={cwd} sessionId={sessionId} trust={projectTrust} onClose={onClose} onReloaded={onSessionReloaded} onDirtyChange={reportAgentsDirty} />)}
+          {!simple && cwd && sectionHost("plugins", <PluginsConfig embedded key={cwd} cwd={cwd} sessionId={sessionId} trust={projectTrust} onClose={onClose} onReloaded={onSessionReloaded} />)}
           {/* No project needed: the global mcp.json is listed alone, and a project adds its group. */}
-          {sectionHost("mcp", <McpConfig embedded key={cwd ?? ""} cwd={cwd} trust={projectTrust} onTrustProject={onOpenTrustDialog} onProjectTrustChanged={onProjectTrustChanged} onClose={onClose} />)}
+          {!simple && sectionHost("mcp", <McpConfig embedded key={cwd ?? ""} cwd={cwd} trust={projectTrust} onTrustProject={onOpenTrustDialog} onProjectTrustChanged={onProjectTrustChanged} onClose={onClose} />)}
           </ConfigDetailNavigationContext.Provider>
         </main>
       </div>

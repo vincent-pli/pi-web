@@ -62,18 +62,14 @@ function render() {
 
 const element = (name, connected = true) => ({ name, isConnected: connected });
 
-test("a folder picked for the files tab is validated, remembered and becomes the sidebar's cwd with its project", async () => {
+test("a folder validated for the files tab is remembered and becomes the sidebar's cwd with its project", async () => {
   storage.set(LAST_CUSTOM_CWD, "/work/earlier");
   const { hook, selected, focused } = render();
   assert.equal(hook.result.value, "/work/earlier", "the picker starts at the folder validated last");
   assert.equal(hook.result.open, false);
 
-  hook.result.openForFiles();
-  hook.flush();
-  assert.equal(hook.result.open, "files");
-
   answers.push(validated("/work/alpha/sub", "/work/alpha", "key:alpha"));
-  const commit = hook.result.commit("  /work/alpha/sub/  ");
+  const commit = hook.result.commit("  /work/alpha/sub/  ", { purpose: "files" });
   hook.flush();
   assert.equal(hook.result.validating, true);
   await commit;
@@ -90,40 +86,37 @@ test("a folder picked for the files tab is validated, remembered and becomes the
   assert.equal(storage.get(LAST_CUSTOM_CWD), "/work/alpha/sub");
 });
 
-test("a refused folder keeps the picker open with the server's reason; a failed request says why", async () => {
+test("a refused folder keeps its reason; a failed request says why; a new ask clears it", async () => {
   const { hook, selected } = render();
-  hook.result.openForFiles();
-  hook.flush();
 
   answers.push(json(404, { error: "No such folder" }));
-  await hook.result.commit("/gone");
+  await hook.result.commit("/gone", { purpose: "files" });
   await settle(hook);
-  assert.equal(hook.result.open, "files");
   assert.equal(hook.result.error, "No such folder");
   assert.equal(hook.result.validating, false);
 
   // An answer without the project identity is no answer.
   answers.push(json(500, {}));
-  await hook.result.commit("/broken");
+  await hook.result.commit("/broken", { purpose: "files" });
   await settle(hook);
   assert.equal(hook.result.error, "HTTP 500");
 
   answers.push(offline());
-  await hook.result.commit("/offline");
+  await hook.result.commit("/offline", { purpose: "files" });
   await settle(hook);
   assert.equal(hook.result.error, "fetch failed");
 
-  // Opening it again clears the old reason.
-  hook.result.openForFiles();
-  hook.flush();
+  // A new ask clears the old reason.
+  answers.push(validated("/work/alpha"));
+  await hook.result.commit("/work/alpha", { purpose: "files" });
+  await settle(hook);
   assert.equal(hook.result.error, null);
-  assert.deepEqual(selected, []);
-  assert.equal(hook.result.validatedProject, null);
-  assert.equal(storage.has(LAST_CUSTOM_CWD), false);
+  assert.deepEqual(selected, ["/work/alpha"]);
 
   // Nothing typed: nothing asked.
-  await hook.result.commit("   ");
-  assert.equal(requests.length, 3);
+  const asked = requests.length;
+  await hook.result.commit("   ", { purpose: "files" });
+  assert.equal(requests.length, asked);
 });
 
 test("the composer's bar gets its folder: the sidebar's cwd and identity stay, its control takes focus back", async () => {
@@ -144,11 +137,9 @@ test("the composer's bar gets its folder: the sidebar's cwd and identity stay, i
   // Not moved (the folder in use): the bar's button gets the focus back.
   assert.deepEqual(focused, [opener]);
 
-  // The callback is used once: a later pick for the files tab is the files tab's.
-  hook.result.openForFiles();
-  hook.flush();
+  // The callback is used once: a later folder for the files tab is the files tab's.
   answers.push(validated("/work/gamma"));
-  await hook.result.commit("/work/gamma");
+  await hook.result.commit("/work/gamma", { purpose: "files" });
   await settle(hook);
   assert.equal(picks.length, 1);
   assert.deepEqual(selected, ["/work/gamma"]);
@@ -172,40 +163,33 @@ test("Cancel forgets the bar's callback and gives its control the focus back, if
   hook.flush();
   assert.deepEqual(focused, [opener, null]);
 
-  // The files tab's Cancel moves no focus.
-  hook.result.openForFiles();
-  hook.flush();
-  hook.result.cancel();
-  hook.flush();
-  assert.equal(focused.length, 2);
-
-  // The forgotten callback never hears of a later pick.
-  hook.result.openForFiles();
-  hook.flush();
+  // The forgotten callback never hears of a later folder for the files tab.
   answers.push(validated("/work/alpha"));
-  await hook.result.commit("/work/alpha");
+  await hook.result.commit("/work/alpha", { purpose: "files" });
   await settle(hook);
   assert.deepEqual(picks, []);
+  assert.deepEqual(focused, [opener, null]);
 });
 
-test("\"Use default directory\" validates today's folder without remembering it, for the files tab or the bar", async () => {
+test("the workspace validates without being remembered, for the files tab or the bar", async () => {
+  const workspace = "/home/u/files/工作区";
   storage.set(LAST_CUSTOM_CWD, "/work/typed");
   const { hook, selected, focused } = render();
 
-  answers.push(json(200, { cwd: "/home/u/pi-cwd/20261204" }), validated("/home/u/pi-cwd/20261204"));
+  answers.push(json(200, { cwd: workspace }), validated(workspace));
   await hook.result.openDefaultDirectory();
   await settle(hook);
   assert.deepEqual(requests.map(({ url, method }) => `${method} ${url}`), ["POST /api/default-cwd", "POST /api/cwd/validate"]);
-  assert.deepEqual(selected, ["/home/u/pi-cwd/20261204"]);
+  assert.deepEqual(selected, [workspace]);
   assert.equal(hook.result.value, "/work/typed", "not a path the user typed");
   assert.equal(storage.get(LAST_CUSTOM_CWD), "/work/typed");
 
   // The bar's: the folder goes to its callback, with no control to focus.
   const picks = [];
-  answers.push(json(200, { cwd: "/home/u/pi-cwd/20261204" }), validated("/home/u/pi-cwd/20261204"));
+  answers.push(json(200, { cwd: workspace }), validated(workspace));
   hook.result.openDefaultDirectoryForNewSession((target) => picks.push(target));
   await settle(hook);
-  assert.deepEqual(picks, [{ cwd: "/home/u/pi-cwd/20261204", projectKey: "/home/u/pi-cwd/20261204", projectRoot: "/home/u/pi-cwd/20261204" }]);
+  assert.deepEqual(picks, [{ cwd: workspace, projectKey: workspace, projectRoot: workspace }]);
   assert.equal(selected.length, 1);
   assert.deepEqual(focused, [null]);
 

@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { existsSync } from "fs";
 import { addWorktree, findCurrentWorktreePath, isWorktreeRoot, listWorktrees, removeWorktree, resolveProject, WorktreeBranchInUseError, worktreeRemovalRequiresForce } from "@/lib/worktree";
 import { allowFileRoot, getAllowedFileRoots, isExistingFilePathAllowed, isFilePathAllowed } from "@/lib/file-access";
+import { isUnderDefaultCwdRoot } from "@/lib/default-cwd";
 import { projectIdentityKey } from "@/lib/project-identity";
 import { errorMessage } from "@/lib/errors";
 import { cwdMissingBody } from "@/lib/missing-cwd";
@@ -77,7 +78,7 @@ export async function GET(req: Request) {
       // Every listed path is a git-verified worktree of this project; allow the
       // file explorer to browse them even before they have any session (the
       // in-memory allowlist from addWorktree does not survive server restarts).
-      for (const w of worktrees) allowFileRoot(w.path);
+      for (const w of worktrees) if (!isUnderDefaultCwdRoot(w.path)) allowFileRoot(w.path);
     } else {
       // A subdirectory keeps its own project root and file allow-list boundary:
       // keep `isGit` for the sidebar's disabled "Open repo root" guide, but do

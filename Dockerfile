@@ -26,8 +26,8 @@ ENV NODE_ENV=production \
 RUN apt-get update \
     && apt-get install -y --no-install-recommends bash ca-certificates git openssh-client \
     && rm -rf /var/lib/apt/lists/* \
-    && mkdir -p /home/node/.pi/agent /home/node/.agents/skills /home/node/pi-cwd \
-    && chown -R node:node /home/node/.pi /home/node/.agents /home/node/pi-cwd
+    && mkdir -p /home/node/.pi/agent /home/node/.agents/skills /home/node/files \
+    && chown -R node:node /home/node/.pi /home/node/.agents /home/node/files
 
 # pi-web's web terminal opens $SHELL
 ENV SHELL=/bin/bash

@@ -1,19 +1,64 @@
+import { mkdirSync } from "fs";
 import { homedir } from "os";
 import path from "path";
+import { isPathWithinRoots, resolveRealRoot } from "./path-security";
+import { DEFAULT_CWD_NAME } from "./workspace-name";
 
-// "Use default directory" opens a fresh folder per day, ~/pi-cwd/<YYYYMMDD>.
-// The date keeps a first-time user from landing in a folder that already holds
-// their own data, and doubles as a daily scratch cwd.
-const DEFAULT_CWD_PARENT = "pi-cwd";
+export { DEFAULT_CWD_NAME };
 
-/** Local calendar date as YYYYMMDD, so the folder matches the user's "today". */
-export function localDateStamp(now = new Date()): string {
-  const year = now.getFullYear();
-  const month = String(now.getMonth() + 1).padStart(2, "0");
-  const day = String(now.getDate()).padStart(2, "0");
-  return `${year}${month}${day}`;
+// "Use default directory" opens the workspace, ~/files/工作区: the folder a
+// fresh session always has, and a stable project in the sidebar (one, not a
+// new dated one per day).
+const DEFAULT_CWD_PARENT = "files";
+
+/** The user's work directory, the parent of the workspace. */
+export function defaultCwdRoot(home = homedir()): string {
+  return path.join(home, DEFAULT_CWD_PARENT);
 }
 
-export function defaultCwdPath(now = new Date(), home = homedir()): string {
-  return path.join(home, DEFAULT_CWD_PARENT, localDateStamp(now));
+export function defaultCwdPath(home = homedir()): string {
+  return path.join(defaultCwdRoot(home), DEFAULT_CWD_NAME);
+}
+
+/**
+ * Best-effort `mkdir -p` of a directory, its path back either way. A location
+ * that cannot be made still surfaces through the request that noticed the
+ * gap (the listing's own error), not a throw here.
+ */
+export function ensureDirectoryExists(directory: string): string {
+  try {
+    mkdirSync(directory, { recursive: true });
+  } catch {
+    // The caller's own stat/list reports the directory it could not create.
+  }
+  return directory;
+}
+
+/**
+ * Best-effort `mkdir -p` of the work directory, its path back either way. The
+ * files panel lists and manages it before the first session creates it.
+ */
+export function ensureDefaultCwdRoot(home = homedir()): string {
+  return ensureDirectoryExists(defaultCwdRoot(home));
+}
+
+/**
+ * Best-effort `mkdir -p` of the workspace (~/files/工作区), its path back
+ * either way. The simple-mode panel lists it before the first session creates
+ * it, so a fresh workspace opens as an empty folder rather than a 404.
+ */
+export function ensureDefaultCwd(home = homedir()): string {
+  return ensureDirectoryExists(defaultCwdPath(home));
+}
+
+/**
+ * Whether a path is the work directory or lives under it. A project folder
+ * there is already browsable through the permanent root, so it needs no
+ * per-folder grant — a grant would outlive the location's sessions and block
+ * deleting the folder.
+ */
+export function isUnderDefaultCwdRoot(target: string, home = homedir()): boolean {
+  const root = resolveRealRoot(defaultCwdRoot(home)) ?? defaultCwdRoot(home);
+  const realTarget = resolveRealRoot(target) ?? target;
+  return realTarget === root || isPathWithinRoots(realTarget, new Set([root]));
 }

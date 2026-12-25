@@ -3,11 +3,11 @@
 import { useEffect, useMemo, useState, type CSSProperties, type RefObject } from "react";
 import { measureColumnWidths, parseDelimitedTable, visibleRowRange } from "@/lib/delimited-table";
 
-const ROW_HEIGHT = 26;
-const GUTTER_WIDTH = 56;
-const OVERSCAN_ROWS = 20;
+export const ROW_HEIGHT = 26;
+export const GUTTER_WIDTH = 56;
+export const OVERSCAN_ROWS = 20;
 
-const ROW: CSSProperties = {
+export const ROW: CSSProperties = {
   display: "flex",
   height: ROW_HEIGHT,
   boxSizing: "border-box",
@@ -16,7 +16,7 @@ const ROW: CSSProperties = {
 
 // The source view's line-number gutter, kept beside the columns while they
 // scroll sideways. Opaque (--bg-panel), or cells would show through it.
-const GUTTER: CSSProperties = {
+export const GUTTER: CSSProperties = {
   position: "sticky",
   left: 0,
   zIndex: 1,
@@ -35,7 +35,7 @@ const GUTTER: CSSProperties = {
   userSelect: "none",
 };
 
-const CELL: CSSProperties = {
+export const CELL: CSSProperties = {
   boxSizing: "border-box",
   flexShrink: 0,
   padding: "0 10px",

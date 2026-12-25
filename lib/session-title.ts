@@ -12,7 +12,12 @@ import {
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 
 const TITLE_TIMEOUT_MS = 90_000;
-const TITLE_MAX_TOKENS = 256;
+// The title itself is at most MAX_TITLE_LENGTH characters, but a model that
+// thinks writes its reasoning into the same output budget first (vLLM counts
+// reasoning tokens against max_tokens), so the ceiling must leave room for
+// both; the retry budget covers a thinking run that outgrows the first.
+const TITLE_MAX_TOKENS = 1024;
+const TITLE_RETRY_MAX_TOKENS = 4096;
 const MAX_TITLE_LENGTH = 80;
 
 // Per-message caps. A title needs what the user asked for (every user turn,
@@ -293,7 +298,7 @@ export async function generateSessionTitle(source: AgentSession): Promise<Genera
   const { model, context, options } = buildTitleRequest(sourceAgent, transcript);
   const apiKey = await sourceAgent.getApiKey?.(model.provider);
   const controller = new AbortController();
-  const requestOptions: SimpleStreamOptions = {
+  const baseOptions: SimpleStreamOptions = {
     ...options,
     signal: controller.signal,
     ...(apiKey ? { apiKey } : {}),
@@ -301,10 +306,21 @@ export async function generateSessionTitle(source: AgentSession): Promise<Genera
 
   const timeout = setTimeout(() => controller.abort(), TITLE_TIMEOUT_MS);
 
-  try {
+  const request = async (maxTokens: number) => {
     // Providers read the prompt from the transcript's leading system message.
-    const stream = await sourceAgent.streamFunction(model, normalizeContext(context), requestOptions);
-    return titleFromAssistant(await stream.result());
+    const stream = await sourceAgent.streamFunction(model, normalizeContext(context), { ...baseOptions, maxTokens });
+    return stream.result();
+  };
+
+  try {
+    let message = await request(TITLE_MAX_TOKENS);
+    // A model that thinks spends the output budget on reasoning first; when
+    // the run ends at the ceiling with no text, the title had no room left.
+    // One retry with a bigger budget gives it that room instead of failing.
+    if (message.stopReason === "length" && !message.content.some((block) => block.type === "text" && block.text.trim())) {
+      message = await request(TITLE_RETRY_MAX_TOKENS);
+    }
+    return titleFromAssistant(message);
   } catch (error) {
     if (controller.signal.aborted) {
       throw new Error("Session title generation timed out");

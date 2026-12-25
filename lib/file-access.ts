@@ -1,7 +1,8 @@
 import { getAdditionalAllowedRoots, normalizeSlashes } from "./allowed-roots";
+import { defaultCwdRoot } from "./default-cwd";
 import { isExistingPathWithinRoots, isPathWithinRoots } from "./path-security";
 import { listAllSessions } from "./session-reader";
-export { allowFileRoot, normalizeSlashes } from "./allowed-roots";
+export { allowFileRoot, normalizeSlashes, revokeFileRoot } from "./allowed-roots";
 export { isWindowsAbsolutePath } from "./paths";
 
 // Short-TTL cache for the allowed-roots set. Without this, every file list/read
@@ -21,6 +22,10 @@ export async function getAllowedFileRoots(): Promise<Set<string>> {
 
   const sessions = await listAllSessions();
   const roots = new Set<string>();
+  // The user's work directory is always browsable, even before any session
+  // exists: the workspace and the files in them must stay manageable from the
+  // file panel.
+  roots.add(normalizeSlashes(defaultCwdRoot()));
   for (const s of sessions) {
     if (s.cwd) roots.add(normalizeSlashes(s.cwd));
     // The project root (main repo shared by all worktrees) is browsable too —

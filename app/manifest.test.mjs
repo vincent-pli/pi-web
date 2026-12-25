@@ -18,14 +18,14 @@ test("manifest route reads the app name at runtime without changing other metada
     assert.equal(dynamic, "force-dynamic");
     delete process.env.PI_WEB_APP_NAME;
     const defaults = await getManifest();
-    assert.equal(defaults.name, "Pi Web");
-    assert.equal(defaults.short_name, "Pi Web");
+    assert.equal(defaults.name, "AI 工作台");
+    assert.equal(defaults.short_name, "AI 工作台");
 
     // Reuse the same imported function: the environment must not be captured
     // at module load time (or baked into a statically generated manifest).
     for (const [value, expected] of [
-      ["", "Pi Web"],
-      [" \t\n ", "Pi Web"],
+      ["", "AI 工作台"],
+      [" \t\n ", "AI 工作台"],
       ["Work Pi", "Work Pi"],
       ["  工作 Pi 🚀 \n", "工作 Pi 🚀"],
       ["Another Pi", "Another Pi"],

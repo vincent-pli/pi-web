@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import type { NewSessionContext, NewSessionTarget, ProjectChoice } from "@/lib/new-session-context";
 import { focusIfLost } from "@/lib/stacked-dialog";
+import { DEFAULT_CWD_NAME } from "@/lib/workspace-name";
 import { ProjectWorktreePicker, type ProjectWorktreeControl, type ProjectWorktreePickerHandle } from "./ProjectWorktreePicker";
 
 /** The bar's two controls. A move names the one it came from, which takes focus in the bar that replaces this one. */
@@ -18,31 +19,30 @@ interface Props {
   onInitialFocusDone: () => void;
   /** Start the fresh composer over in `target`; the shell ignores a move to where it already is. */
   onPick: (target: NewSessionTarget, from: NewSessionContextControl) => void;
-  /** "Use default directory": today's folder, which goes to `onPick`. */
+  /** The workspace (~/files/工作区), which goes to `onPick`. */
   onUseDefaultDirectory: () => void;
-  /** "Open another project…": the folder picker, which hands its folder to `onPick`. */
-  onOpenFolder: (opener: HTMLElement | null) => void;
   onRefreshWorktrees: () => void;
   onCreateWorktree: (project: ProjectChoice, branch: string) => Promise<{ path: string } | { error: string }>;
 }
 
 // The home folder the paths (the menus', a detached checkout's in the
-// worktree button) show as ~, asked for once per page: the bar mounts again
-// with every move of the fresh composer.
-let homeDirCheck: Promise<string> | null = null;
-let homeDirFound = "";
-function loadHomeDir(): Promise<string> {
-  homeDirCheck ??= fetch("/api/home")
+// worktree button) show as ~, and the work directory the workspace's tooltip
+// names, asked for once per page: the bar mounts again with every move of the
+// fresh composer.
+let homeCheck: Promise<{ home: string; filesRoot: string }> | null = null;
+let homeFound = { home: "", filesRoot: "" };
+function loadHome(): Promise<{ home: string; filesRoot: string }> {
+  homeCheck ??= fetch("/api/home")
     .then((response) => response.json())
-    .then((data: { home?: string }) => {
-      homeDirFound = data.home ?? "";
-      return homeDirFound;
+    .then((data: { home?: string; filesRoot?: string }) => {
+      homeFound = { home: data.home ?? "", filesRoot: data.filesRoot ?? "" };
+      return homeFound;
     })
     .catch(() => {
-      homeDirCheck = null;
-      return "";
+      homeCheck = null;
+      return homeFound;
     });
-  return homeDirCheck;
+  return homeCheck;
 }
 
 /**
@@ -62,22 +62,24 @@ export function NewSessionContextBar({
   onInitialFocusDone,
   onPick,
   onUseDefaultDirectory,
-  onOpenFolder,
   onRefreshWorktrees,
   onCreateWorktree,
 }: Props) {
   const { t } = useI18n();
-  const [homeDir, setHomeDir] = useState(() => homeDirFound);
+  const [homeDir, setHomeDir] = useState(() => homeFound.home);
+  const [filesRoot, setFilesRoot] = useState(() => homeFound.filesRoot);
   const pickerRef = useRef<ProjectWorktreePickerHandle>(null);
   const initialFocusRef = useRef(initialFocus);
   const onInitialFocusDoneRef = useRef(onInitialFocusDone);
   onInitialFocusDoneRef.current = onInitialFocusDone;
 
   useEffect(() => {
-    if (homeDirFound) return;
+    if (homeFound.home) return;
     let cancelled = false;
-    void loadHomeDir().then((home) => {
-      if (!cancelled && home) setHomeDir(home);
+    void loadHome().then(({ home, filesRoot: root }) => {
+      if (cancelled) return;
+      if (home) setHomeDir(home);
+      if (root) setFilesRoot(root);
     });
     return () => {
       cancelled = true;
@@ -104,10 +106,10 @@ export function NewSessionContextBar({
         mobile={mobile}
         label={t("workspace.newSessionContext")}
         homeDir={homeDir}
+        defaultDirectoryPath={filesRoot ? `${filesRoot}/${DEFAULT_CWD_NAME}` : undefined}
         newWorktreeTitle={t("sidebar.newWorktreeForSession")}
         onPick={onPick}
         onUseDefaultDirectory={onUseDefaultDirectory}
-        onOpenFolder={onOpenFolder}
         onRefreshWorktrees={onRefreshWorktrees}
         onCreateWorktree={onCreateWorktree}
       />

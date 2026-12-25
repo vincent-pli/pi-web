@@ -34,7 +34,7 @@ export type RecentSection = "today" | "yesterday" | "week" | "earlier";
 export const RECENT_SECTIONS: readonly RecentSection[] = ["today", "yesterday", "week", "earlier"];
 export type SidebarRowKind =
   | "pinned-header" | "session" | "pinned-more" | "group" | "group-more" | "group-empty"
-  | "recent-header" | "spacer" | "footer-open" | "footer-archived" | "archive-group";
+  | "recent-header" | "spacer" | "footer-archived" | "archive-group";
 
 /**
  * The sidebar's two row sizes, app/globals.css's --row-height and
@@ -47,7 +47,7 @@ export const ROW_SIZES: Record<SidebarLayout, { regular: number; compact: number
 };
 
 function rowHeightsFor({ regular, compact }: { regular: number; compact: number }): Record<SidebarRowKind, number> {
-  return { "pinned-header": regular, session: regular, "pinned-more": compact, group: regular, "group-more": compact, "group-empty": regular, "recent-header": regular, spacer: 8, "footer-open": regular, "footer-archived": regular, "archive-group": regular };
+  return { "pinned-header": regular, session: regular, "pinned-more": compact, group: regular, "group-more": compact, "group-empty": regular, "recent-header": regular, spacer: 8, "footer-archived": regular, "archive-group": regular };
 }
 
 /**
@@ -88,7 +88,6 @@ export type SidebarRow =
   | { kind: "group-empty"; key: string; project: SidebarProject }
   | { kind: "recent-header"; key: `recent:${RecentSection}`; section: RecentSection; count: number; collapsed: boolean; running: number; awaiting: number; unread: number }
   | { kind: "spacer"; key: "top-spacer" | "pinned-spacer" | "footer-spacer" | `group-spacer:${string}` | `recent-spacer:${RecentSection}` }
-  | { kind: "footer-open"; key: "footer-open" }
   | { kind: "footer-archived"; key: "footer-archived"; count: number }
   | { kind: "archive-group"; key: string; project: SidebarProject; count: number; expanded: boolean };
 
@@ -103,6 +102,12 @@ export interface SessionTreeInput {
   selectedSessionId: string | null;
   /** projectFor(selectedCwd); shown as a group even without sessions. */
   currentProject: { key: string; root: string } | null;
+  /**
+   * A display label for the one project whose root is exactly this path
+   * (simple mode: the workspace, shown as the root). A name the user gave the
+   * project still wins.
+   */
+  workspaceLabel?: { root: string; label: string } | null;
   /**
    * Explicit user choices (from prefs) over the groups kept open for the
    * page (effectiveGroupExpansion); see isGroupExpanded.
@@ -318,6 +323,7 @@ function familyProjectRoot(family: SessionFamily): string {
 function createProjectResolver(
   uiState: SessionUiState,
   currentProject: { key: string; root: string } | null,
+  workspaceLabel?: { root: string; label: string } | null,
 ) {
   const roots = new Map<string, string>();
   const projects = new Map<string, SidebarProject>();
@@ -340,7 +346,7 @@ function createProjectResolver(
       const project: SidebarProject = {
         key,
         root,
-        name: customName ?? projectNameOf(root),
+        name: customName ?? (workspaceLabel && workspaceLabel.root === root ? workspaceLabel.label : projectNameOf(root)),
         customName,
         pinned: pinnedEntry !== undefined,
         current,
@@ -489,7 +495,7 @@ function moreRowState(total: number, visible: number, revealed: number): { hidde
 export function buildSessionTree(input: SessionTreeInput): SessionTreeModel {
   const { uiState, runningIds, currentProject } = input;
   const families = listSessionFamilies(input.sessions);
-  const resolver = createProjectResolver(uiState, currentProject);
+  const resolver = createProjectResolver(uiState, currentProject, input.workspaceLabel);
 
   let archivedCount = 0;
   const pinnedFamilies: SessionFamily[] = [];
@@ -595,9 +601,9 @@ export function buildSessionTree(input: SessionTreeInput): SessionTreeModel {
 
   if (input.listMode === "recent" && input.recent) {
     const shown = pushRecentRows(rows, otherFamilies, input, input.recent, (family) => resolver.get(familyProjectKey(family)));
-    if (shown) rows.push({ kind: "spacer", key: "footer-spacer" });
-    rows.push({ kind: "footer-open", key: "footer-open" });
+    if (shown && archivedCount > 0) rows.push({ kind: "spacer", key: "footer-spacer" });
     if (archivedCount > 0) rows.push({ kind: "footer-archived", key: "footer-archived", count: archivedCount });
+    dropTrailingSpacer(rows);
     return { rows, projects: orderedProjects, archivedCount, unorderedKeysByBand, projectKeysToRecord };
   }
 
@@ -622,13 +628,18 @@ export function buildSessionTree(input: SessionTreeInput): SessionTreeModel {
     }
   }
 
-  // One spacer parts the groups from the footer, as one parts the pinned
+  // One spacer parts the groups from the archive footer, as one parts the pinned
   // section from them.
-  if (orderedProjects.length > 0) rows.push({ kind: "spacer", key: "footer-spacer" });
-  rows.push({ kind: "footer-open", key: "footer-open" });
+  if (orderedProjects.length > 0 && archivedCount > 0) rows.push({ kind: "spacer", key: "footer-spacer" });
   if (archivedCount > 0) rows.push({ kind: "footer-archived", key: "footer-archived", count: archivedCount });
+  dropTrailingSpacer(rows);
 
   return { rows, projects: orderedProjects, archivedCount, unorderedKeysByBand, projectKeysToRecord };
+}
+
+/** A spacer parts two rows, so a trailing one parts nothing: it goes. */
+function dropTrailingSpacer(rows: SidebarRow[]): void {
+  if (rows.at(-1)?.kind === "spacer") rows.pop();
 }
 
 /**
@@ -708,12 +719,12 @@ export function nextProjectKeysToRecord(toRecord: readonly string[], sent: Reado
  * own choice, lib/sidebar-prefs.ts); folded, only its header shows.
  */
 export function buildArchiveRows(
-  input: Pick<SessionTreeInput, "sessions" | "uiState" | "runningIds" | "awaitingIds" | "unreadIds" | "selectedSessionId" | "currentProject">
+  input: Pick<SessionTreeInput, "sessions" | "uiState" | "runningIds" | "awaitingIds" | "unreadIds" | "selectedSessionId" | "currentProject" | "workspaceLabel">
     & { collapsed?: ReadonlySet<string> },
 ): SidebarRow[] {
   const { uiState, runningIds } = input;
   const flags: FamilyFlagsInput = input;
-  const resolver = createProjectResolver(uiState, input.currentProject);
+  const resolver = createProjectResolver(uiState, input.currentProject, input.workspaceLabel);
   const groups = new Map<string, { newest: number; families: { family: SessionFamily; archivedAt: number }[] }>();
 
   for (const family of listSessionFamilies(input.sessions)) {

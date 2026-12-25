@@ -2,7 +2,7 @@
 
 import { createContext, forwardRef, useContext, useState, useCallback, useEffect, useImperativeHandle, useMemo, useRef } from "react";
 import { getFileIcon, FolderIcon } from "./FileIcons";
-import { DownloadIcon, FolderOpenIcon, FolderPlusIcon, MentionIcon, MentionPathIcon, MoreIcon, PencilIcon, TrashIcon } from "./SidebarIcons";
+import { DownloadIcon, FileIcon, FolderIcon as FolderMenuIcon, FolderPlusIcon, MentionIcon, MentionPathIcon, MessageIcon, MoreIcon, PencilIcon, TrashIcon } from "./SidebarIcons";
 import { SidebarMenu, SidebarMenuQuestion, type SidebarMenuAnchor, type SidebarMenuItem } from "./SidebarMenu";
 import {
   encodeFilePathForApi,
@@ -39,7 +39,7 @@ import { useI18n } from "@/hooks/useI18n";
 import type { MessageKey, Translate } from "@/lib/i18n/types";
 import { errorMessage } from "@/lib/errors";
 import { buildAtMentionText } from "@/lib/file-fuzzy";
-import { createFolder, deleteFileEntry, FILE_ENTRY_DRAG_MIME, fileEntryDragData, moveFileEntry } from "@/lib/file-manage-client";
+import { createFolder, deleteFileEntry, FILE_ENTRY_DRAG_MIME, fileEntryDragData, FolderHasProjectError, FolderHasSessionsError, moveFileEntry } from "@/lib/file-manage-client";
 /** Why a listed entry is normally left out; only listings with `hidden=1` report it. */
 type HiddenReason = Exclude<FileTreeHiddenReason, "always">;
 
@@ -69,12 +69,22 @@ interface FileNode {
 
 interface Props {
   cwd: string;
+  /**
+   * Where the tree starts listing. Defaults to `cwd`. The sidebar passes the
+   * user's work directory when the session lives inside it, so every dated or
+   * task folder is a visible, deletable row; mentions, git, search and
+   * uploads still follow `cwd` (the session's project).
+   */
+  treeRoot?: string;
+  /** The name `cwd` itself shows as (a move to the tree's root, the moved-to toast): simple mode's workspace goes by its root's name, not its folder's. */
+  cwdDisplayName?: string;
   onOpenFile: (filePath: string, fileName: string, options?: OpenFileOptions) => void;
   refreshKey?: number;
   onAtMention?: (relativePath: string, isDir: boolean) => void;
   /** Files and folders (an uploaded folder is mentioned as `folder/`). */
   onAtMentions?: (entries: Array<{ path: string; isDir: boolean }>) => void;
-  onUploadBusyChange?: (busy: boolean) => void;
+  /** A folder row's "New session here": the sidebar validates and starts there. */
+  onNewSessionInFolder?: (path: string) => void;
   changesCollapsed: boolean;
   onChangesCountChange?: (count: number) => void;
   fileSearchOpen?: boolean;
@@ -85,15 +95,13 @@ interface Props {
   mobile?: boolean;
   /** Shows a notice in the sidebar's toast (the one session archive uses). */
   onToast?: (toast: FileExplorerToast) => void;
-  /**
-   * "Show in Finder" (Explorer, file manager) in a row's menu: the entry
-   * selected in its folder. Absent where the server cannot raise a window for
-   * this browser. `reveal` resolves the message of a failure, or null.
-   */
-  fileManager?: { label: string; reveal: (path: string) => Promise<string | null> };
   /** An entry moved or was renamed here, so open tabs of it can follow. */
   onEntryMoved?: (from: string, to: string) => void;
-  onEntryDeleted?: (path: string) => void;
+  /**
+   * An entry went. `deletedSessions` names the sessions a confirmed folder
+   * delete cascaded over, so the page reconciles each like a row delete.
+   */
+  onEntryDeleted?: (path: string, deletedSessions?: string[]) => void;
 }
 
 /** A notice for the sidebar's toast. */
@@ -110,8 +118,6 @@ export interface FileExplorerToast {
 const FOLDER_INPUT_PROPS = { webkitdirectory: "" } as React.InputHTMLAttributes<HTMLInputElement>;
 
 export interface FileExplorerHandle {
-  /** Files, or one folder with its subfolders. */
-  openUploadPicker: (kind: "files" | "folder") => void;
   /** Starts naming a new folder at the top of the tree. */
   createFolder: () => void;
 }
@@ -1018,13 +1024,123 @@ function ChangesViewToggleIcon({ mode }: { mode: ChangesViewMode }) {
   );
 }
 
+/** What a tree row's ⋯ menu needs: the row's own edits, plus the explorer's context. */
+export interface FileEntryMenuOptions {
+  t: Translate;
+  /** The project's path the row's mention is relative to. */
+  cwd: string;
+  onAtMention?: (relativePath: string, isDir: boolean) => void;
+  onNewSessionInFolder?: (path: string) => void;
+  /** The row's "Upload files" / "Upload folder": files into that folder, no session needed. */
+  onUploadHere?: (node: FileNode, kind: "files" | "folder") => void;
+  /** Rename the row in place. */
+  startRename: (node: FileNode) => void;
+  /** The new-folder input at the top of the row (a directory). */
+  startCreateFolder: (node: FileNode) => void;
+  /** The row's delete; Shift skips the question. */
+  deleteEntry: (node: FileNode, options: { shiftKey: boolean; keepOpen: () => void }) => void;
+}
+
+/**
+ * The ⋯ menu of a tree row, in order: what is done to the entry first (a
+ * folder's "New session here" leads: first-run folders are made in this tree,
+ * and this is how one becomes a project; its uploads come next — files into
+ * the folder are the folder's own, no session and no move to it needed), then
+ * where it is and what it is called, Delete last in red. Pure, so the rules
+ * are testable without a DOM.
+ */
+export function buildEntryMenuItems(node: FileNode, options: FileEntryMenuOptions): SidebarMenuItem[] {
+  const { t, cwd, onAtMention, onNewSessionInFolder, onUploadHere, startRename, startCreateFolder, deleteEntry } = options;
+  const items: SidebarMenuItem[] = [];
+  if (node.isDir && onNewSessionInFolder) {
+    items.push({
+      type: "item",
+      id: "new-session",
+      label: t("files.newSessionHere"),
+      icon: <MessageIcon size={14} />,
+      onSelect: () => onNewSessionInFolder(node.fullPath),
+    });
+  }
+  if (node.isDir && onUploadHere) {
+    items.push({
+      type: "item",
+      id: "upload-files",
+      label: t("sidebar.uploadFiles"),
+      icon: <FileIcon size={14} />,
+      onSelect: () => onUploadHere(node, "files"),
+    }, {
+      type: "item",
+      id: "upload-folder",
+      label: t("sidebar.uploadFolder"),
+      icon: <FolderMenuIcon size={14} />,
+      onSelect: () => onUploadHere(node, "folder"),
+    });
+  }
+  if (onAtMention) {
+    items.push({
+      type: "item",
+      id: "mention",
+      label: t("files.insertPath"),
+      icon: <MentionIcon size={14} />,
+      onSelect: () => onAtMention(getRelativeFilePath(node.fullPath, cwd), node.isDir),
+    });
+  }
+  if (!node.isDir) {
+    items.push({
+      type: "item",
+      id: "download",
+      label: t("files.downloadItem"),
+      icon: <DownloadIcon />,
+      onSelect: () => {
+        const link = document.createElement("a");
+        link.href = `/api/files/${encodeFilePathForApi(node.fullPath)}?type=download`;
+        link.download = node.name;
+        link.click();
+      },
+    });
+  }
+  if (items.length > 0) items.push({ type: "separator", id: "separator-edit" });
+  items.push({
+    type: "item",
+    id: "rename",
+    label: t("files.rename"),
+    icon: <PencilIcon />,
+    shortcut: "R",
+    onSelect: () => startRename(node),
+  });
+  if (node.isDir) {
+    items.push({
+      type: "item",
+      id: "new-folder",
+      label: t("files.newFolder"),
+      icon: <FolderPlusIcon />,
+      shortcut: "N",
+      onSelect: () => startCreateFolder(node),
+    });
+  }
+  items.push({ type: "separator", id: "separator-delete" });
+  items.push({
+    type: "item",
+    id: "delete",
+    label: `${t("files.delete")}…`,
+    icon: <TrashIcon />,
+    shortcut: "D",
+    danger: true,
+    // As a session's Delete: Shift skips the question.
+    onSelect: ({ shiftKey, keepOpen }) => deleteEntry(node, { shiftKey, keepOpen }),
+  });
+  return items;
+}
+
 export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileExplorer({
   cwd,
+  treeRoot,
+  cwdDisplayName,
   onOpenFile,
   refreshKey,
   onAtMention,
   onAtMentions,
-  onUploadBusyChange,
+  onNewSessionInFolder,
   changesCollapsed,
   onChangesCountChange,
   fileSearchOpen = false,
@@ -1033,10 +1149,12 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
   onEntryMoved,
   onEntryDeleted,
   onToast,
-  fileManager,
   mobile = false,
 }, ref) {
   const { t } = useI18n();
+  // The tree's starting point; everything project-scoped (mentions, git,
+  // search, uploads) keeps using `cwd`.
+  const root = treeRoot ?? cwd;
   const [roots, setRoots] = useState<FileNode[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -1060,7 +1178,10 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
   const [dropTargetPath, setDropTargetPath] = useState<string | null>(null);
   const fileDragDepthRef = useRef(0);
   // The row whose menu is open; `askDelete` swaps its items for the question.
-  const [menu, setMenu] = useState<{ node: FileNode; anchor: SidebarMenuAnchor; opener: HTMLElement | null; askDelete?: boolean } | null>(null);
+  // A folder that holds sessions (`cascadeSessions`) or a registered project no
+  // session lives in (`cascadeProject`) upgrades the question in place;
+  // `deleting` keeps the confirm button honest while the request is in flight.
+  const [menu, setMenu] = useState<{ node: FileNode; anchor: SidebarMenuAnchor; opener: HTMLElement | null; askDelete?: boolean; cascadeSessions?: number; cascadeProject?: boolean; deleting?: boolean } | null>(null);
   const menuPath = menu?.node.fullPath ?? null;
   const [renamingPath, setRenamingPath] = useState<string | null>(null);
   const [creatingIn, setCreatingIn] = useState<string | null>(null);
@@ -1072,6 +1193,9 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
   const expandedPathsRef = useRef(expandedPaths);
   const uploadInputRef = useRef<HTMLInputElement>(null);
   const uploadFolderInputRef = useRef<HTMLInputElement>(null);
+  // The folder a row's "Upload …" picked: the input's change fires later, when
+  // the user returns from the system dialog, so the target outlives the menu.
+  const uploadTargetRef = useRef<string | null>(null);
   const refreshToken = `${refreshKey ?? 0}:${treeRefreshKey}`;
   const uploadBusy = uploadPhase !== "idle";
   const hasSearchQuery = searchQuery.trim().length > 0;
@@ -1317,21 +1441,19 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
     const items = folder ? pickedFolderItems(files) : fileUploadItems(files);
     // Every file of a chosen folder may be a dot entry: it is named as an empty folder.
     const empty = folder && items.length === 0 ? [files[0].webkitRelativePath.split("/")[0]] : [];
-    void prepareUpload(async () => ({ items, empty, failed: [] }), cwd);
+    const directory = uploadTargetRef.current ?? cwd;
+    uploadTargetRef.current = null;
+    void prepareUpload(async () => ({ items, empty, failed: [] }), directory);
   }, [cwd, prepareUpload]);
 
   useImperativeHandle(ref, () => ({
-    openUploadPicker(kind) {
-      if (uploadBusy) return;
-      (kind === "folder" ? uploadFolderInputRef : uploadInputRef).current?.click();
-    },
     createFolder() {
       // The tree shows only without a search query; its row is at the top.
       setSearchQuery("");
       setRenamingPath(null);
-      setCreatingIn(cwd);
+      setCreatingIn(root);
     },
-  }), [cwd, uploadBusy]);
+  }), [root]);
 
   // A moved or renamed folder stays open under its new path.
   const remapExpanded = useCallback((from: string, to: string) => {
@@ -1363,7 +1485,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
       notify({
         message: renamed
           ? t("files.renamedTo", { name })
-          : t("files.movedTo", { name, directory: getRelativeFilePath(directory, cwd) || getFileName(cwd) || cwd }),
+          : t("files.movedTo", { name, directory: getRelativeFilePath(directory, cwd) || cwdDisplayName || getFileName(cwd) || cwd }),
         actions: [{
           id: "undo",
           label: t("files.undo"),
@@ -1373,7 +1495,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
     } catch (failure) {
       notify({ message: errorMessage(failure) });
     }
-  }, [cwd, notify, onEntryMoved, remapExpanded, t]);
+  }, [cwd, cwdDisplayName, notify, onEntryMoved, remapExpanded, t]);
   const performMoveRef = useRef(performMove);
   performMoveRef.current = performMove;
 
@@ -1394,7 +1516,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
       setCreatingIn(null);
       createFolder(directory, name)
         .then(() => {
-          if (directory !== cwd) handleToggleExpanded(directory, true);
+          if (directory !== root) handleToggleExpanded(directory, true);
           setTreeRefreshKey((key) => key + 1);
         })
         .catch((failure) => notify({ message: errorMessage(failure) }));
@@ -1418,103 +1540,70 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
       setDropTargetPath(null);
       if (from) void performMove(from, directory, getFileName(from), false);
     },
-  }), [creatingIn, cwd, draggingPath, handleToggleExpanded, menuPath, mobile, notify, performMove, renamingPath]);
+  }), [creatingIn, root, draggingPath, handleToggleExpanded, menuPath, mobile, notify, performMove, renamingPath]);
 
-  const deleteNode = useCallback((node: FileNode) => {
-    deleteFileEntry(node.fullPath)
-      .then(() => {
-        onEntryDeleted?.(node.fullPath);
+  const deleteNode = useCallback((node: FileNode, confirmSessions = false, confirmProject = false) => {
+    deleteFileEntry(node.fullPath, { confirmSessions, confirmProject })
+      .then(({ deletedSessions }) => {
+        setMenu(null);
+        onEntryDeleted?.(node.fullPath, deletedSessions);
         setTreeRefreshKey((key) => key + 1);
         notify({ message: t("files.deletedEntry", { name: node.name }) });
       })
-      .catch((failure) => notify({ message: errorMessage(failure) }));
+      .catch((failure) => {
+        // First step on a folder that holds sessions: keep the menu open and
+        // turn its question into the second, wider one.
+        if (failure instanceof FolderHasSessionsError && !confirmSessions) {
+          setMenu((current) => (current?.node === node ? { ...current, cascadeSessions: failure.sessions, deleting: false } : current));
+          return;
+        }
+        // First step on a registered project no session lives in (a worktree
+        // checkout, a folder the picker validated): the project question.
+        if (failure instanceof FolderHasProjectError && !confirmProject) {
+          setMenu((current) => (current?.node === node ? { ...current, cascadeProject: true, deleting: false } : current));
+          return;
+        }
+        setMenu(null);
+        notify({ message: errorMessage(failure) });
+      });
   }, [notify, onEntryDeleted, t]);
+
+  // A row's "Upload …": its folder is the upload's directory (uploads land in
+  // a folder, never the tree's root); the system dialog opens from the menu,
+  // the files land where the menu stood.
+  const handleUploadHere = useCallback((node: FileNode, kind: "files" | "folder") => {
+    if (uploadBusy) return;
+    uploadTargetRef.current = node.fullPath;
+    (kind === "folder" ? uploadFolderInputRef : uploadInputRef).current?.click();
+  }, [uploadBusy]);
 
   // The session rows' menu, with a file's actions: what is done to the entry
   // first, then where it is and what it is called, Delete last in red.
   const menuItems = useMemo<SidebarMenuItem[] | undefined>(() => {
     if (!menu) return undefined;
     const { node } = menu;
-    const items: SidebarMenuItem[] = [];
-    if (onAtMention) {
-      items.push({
-        type: "item",
-        id: "mention",
-        label: t("files.insertPath"),
-        icon: <MentionIcon size={14} />,
-        onSelect: () => onAtMention(getRelativeFilePath(node.fullPath, cwd), node.isDir),
-      });
-    }
-    if (!node.isDir) {
-      items.push({
-        type: "item",
-        id: "download",
-        label: t("files.downloadItem"),
-        icon: <DownloadIcon />,
-        onSelect: () => {
-          const link = document.createElement("a");
-          link.href = `/api/files/${encodeFilePathForApi(node.fullPath)}?type=download`;
-          link.download = node.name;
-          link.click();
-        },
-      });
-    }
-    if (fileManager) {
-      items.push({
-        type: "item",
-        id: "reveal",
-        label: fileManager.label,
-        icon: <FolderOpenIcon />,
-        onSelect: () => {
-          void fileManager.reveal(node.fullPath).then((failure) => {
-            if (failure) notify({ message: failure });
-          });
-        },
-      });
-    }
-    if (items.length > 0) items.push({ type: "separator", id: "separator-edit" });
-    items.push({
-      type: "item",
-      id: "rename",
-      label: t("files.rename"),
-      icon: <PencilIcon />,
-      shortcut: "R",
-      onSelect: () => { setCreatingIn(null); setRenamingPath(node.fullPath); },
-    });
-    if (node.isDir) {
-      items.push({
-        type: "item",
-        id: "new-folder",
-        label: t("files.newFolder"),
-        icon: <FolderPlusIcon />,
-        shortcut: "N",
-        onSelect: () => {
-          handleToggleExpanded(node.fullPath, true);
-          setRenamingPath(null);
-          setCreatingIn(node.fullPath);
-        },
-      });
-    }
-    items.push({ type: "separator", id: "separator-delete" });
-    items.push({
-      type: "item",
-      id: "delete",
-      label: `${t("files.delete")}…`,
-      icon: <TrashIcon />,
-      shortcut: "D",
-      danger: true,
-      // As a session's Delete: Shift skips the question.
-      onSelect: ({ shiftKey, keepOpen }) => {
+    return buildEntryMenuItems(node, {
+      t,
+      cwd,
+      onAtMention,
+      onNewSessionInFolder,
+      onUploadHere: handleUploadHere,
+      startRename: (row) => { setCreatingIn(null); setRenamingPath(row.fullPath); },
+      startCreateFolder: (row) => {
+        handleToggleExpanded(row.fullPath, true);
+        setRenamingPath(null);
+        setCreatingIn(row.fullPath);
+      },
+      deleteEntry: (row, { shiftKey, keepOpen }) => {
         if (shiftKey) {
-          deleteNode(node);
+          deleteNode(row);
           return;
         }
         keepOpen();
         setMenu((current) => (current ? { ...current, askDelete: true } : current));
       },
     });
-    return items;
-  }, [cwd, deleteNode, fileManager, handleToggleExpanded, menu, notify, onAtMention, t]);
+  }, [cwd, deleteNode, handleToggleExpanded, handleUploadHere, menu, onAtMention, onNewSessionInFolder, t]);
 
 
   const resetFileDrag = useCallback(() => {
@@ -1538,9 +1627,9 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
 
   const handleExplorerDragOver = useCallback((event: React.DragEvent) => {
     if (draggingPath !== null && event.dataTransfer.types.includes(FILE_ENTRY_DRAG_MIME)) {
-      // Below the rows: the project folder.
+      // Below the rows: the tree's root folder.
       setDropTargetPath((prev) => (prev === null ? prev : null));
-      if (!manageApi.canDropInto(cwd)) {
+      if (!manageApi.canDropInto(root)) {
         event.dataTransfer.dropEffect = "none";
         return;
       }
@@ -1548,13 +1637,10 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
       event.dataTransfer.dropEffect = "move";
       return;
     }
-    if (!event.dataTransfer.types.includes("Files")) return;
-    event.preventDefault();
-    event.dataTransfer.dropEffect = "copy";
-    // Directory rows stop dragover propagation, so this handler only runs
-    // while hovering the panel background: those uploads target the cwd.
-    setDropTargetPath((prev) => (prev === null ? prev : null));
-  }, [cwd, draggingPath, manageApi]);
+    // Files: only a folder row accepts the drop (its dragover runs alone and
+    // names itself); the panel background is not a target, so the browser
+    // shows its not-allowed cursor over it.
+  }, [root, draggingPath, manageApi]);
 
   const handleExplorerDragLeave = useCallback(() => {
     if (fileDragDepthRef.current <= 0) return;
@@ -1582,21 +1668,12 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
       else manageApi.endDrag();
       return;
     }
-    if (!event.dataTransfer.types.includes("Files")) return;
-    event.preventDefault();
-    event.stopPropagation();
-    handleDropFiles(dropTargetPath ?? cwd, droppedItems(event.dataTransfer));
-  }, [cwd, draggingPath, dropTargetPath, handleDropFiles, manageApi]);
+    // File drops are the rows' own: each directory row drops into itself.
+  }, [cwd, draggingPath, dropTargetPath, manageApi]);
 
   const handleDropTargetChange = useCallback((path: string | null) => {
     setDropTargetPath((prev) => (prev === path ? prev : path));
   }, []);
-
-  useEffect(() => {
-    onUploadBusyChange?.(uploadBusy);
-  }, [onUploadBusyChange, uploadBusy]);
-
-  useEffect(() => () => onUploadBusyChange?.(false), [onUploadBusyChange]);
 
   // Declared before the cwd effect, so that one saves the set the user last saw.
   useEffect(() => {
@@ -1609,16 +1686,18 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
   }, []);
 
   useEffect(() => {
-    const previousCwd = prevCwdRef.current;
-    const cwdChanged = previousCwd !== cwd;
-    prevCwdRef.current = cwd;
+    const previousRoot = prevCwdRef.current;
+    const rootChanged = previousRoot !== root;
+    prevCwdRef.current = root;
 
-    // Swap the open directories only when cwd changes, not on refreshKey bumps.
-    // The roots unmount while the new cwd loads, so each restored directory
-    // mounts open and lists itself; one that is gone is never listed to look.
-    if (cwdChanged) {
-      if (previousCwd !== null) expandedPathsByCwd.save(previousCwd, expandedPathsRef.current);
-      const restored = expandedPathsByCwd.restore(cwd);
+    // Swap the open directories only when the root changes, not on refreshKey
+    // bumps. Sibling sessions under the same work directory share one root, so
+    // switching between them keeps this tree expanded. The roots unmount while
+    // the new root loads, so each restored directory mounts open and lists
+    // itself; one that is gone is never listed to look.
+    if (rootChanged) {
+      if (previousRoot !== null) expandedPathsByCwd.save(previousRoot, expandedPathsRef.current);
+      const restored = expandedPathsByCwd.restore(root);
       expandedPathsRef.current = restored;
       setExpandedPaths(restored);
       setHighlightedPaths(new Set());
@@ -1627,15 +1706,15 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
       setMenu(null);
     }
 
-    setLoading(cwdChanged);
+    setLoading(rootChanged);
     setError(null);
     let cancelled = false;
-    fetchEntries(cwd, showHidden)
+    fetchEntries(root, showHidden)
       .then((entries) => { if (!cancelled) setRoots(entries); })
       .catch((e) => { if (!cancelled) setError(errorMessage(e)); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [cwd, refreshKey, treeRefreshKey, showHidden]);
+  }, [root, refreshKey, treeRefreshKey, showHidden]);
 
   // Files changed outside pi-web (an editor, a terminal) show up once the
   // window is back in front (#1144).
@@ -1876,7 +1955,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
           ) : error ? (
             <div style={{ padding: "8px 12px", fontSize: 11, color: "var(--danger)" }}>{error}</div>
           ) : (
-            <NewFolderRow directory={cwd} depth={0} />
+            <NewFolderRow directory={root} depth={0} />
           )}
           {!loading && !error && (
             roots.map((node) => (
@@ -1940,11 +2019,12 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
             <path d="m7 9 5-5 5 5" />
             <path d="M5 20h14" />
           </svg>
-          {t(draggingPath ? "files.dropToMove" : "files.dropToUpload", {
-            directory: dropTargetPath
-              ? (getRelativeFilePath(dropTargetPath, cwd) || dropTargetPath)
-              : (getFileName(cwd) || cwd),
-          })}
+          {/* A file's drop needs a folder row; over the background it only says so. */}
+          {draggingPath
+            ? t("files.dropToMove", { directory: dropTargetPath ? (getRelativeFilePath(dropTargetPath, cwd) || dropTargetPath) : (cwdDisplayName || getFileName(cwd) || cwd) })
+            : dropTargetPath
+              ? t("files.dropToUpload", { directory: getRelativeFilePath(dropTargetPath, cwd) || dropTargetPath })
+              : t("files.dropOntoFolder")}
         </div>
       )}
       <SidebarMenu
@@ -1962,18 +2042,27 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
       >
         {menu?.askDelete && (
           <SidebarMenuQuestion
-            heading={t("files.deleteHeading", { name: menu.node.name })}
+            heading={menu.cascadeSessions !== undefined
+              ? t("files.deleteFolderSessionsHeading", { name: menu.node.name, sessions: menu.cascadeSessions })
+              : menu.cascadeProject
+                ? t("files.deleteFolderProjectHeading", { name: menu.node.name })
+                : t("files.deleteHeading", { name: menu.node.name })}
             headingTitle={menu.node.fullPath}
-            notes={[t(menu.node.isDir ? "files.deleteFolderNote" : "files.deleteNote")]}
+            notes={[t(menu.cascadeSessions !== undefined
+              ? "files.deleteFolderSessionsNote"
+              : menu.cascadeProject
+                ? "files.deleteFolderProjectNote"
+                : menu.node.isDir ? "files.deleteFolderNote" : "files.deleteNote")]}
             confirmLabel={t("files.delete")}
+            confirmDisabled={Boolean(menu.deleting)}
             cancelLabel={t("sidebar.cancel")}
             sheet={mobile}
             onConfirm={() => {
-              const { node } = menu;
-              setMenu(null);
-              deleteNode(node);
+              const { node, cascadeSessions, cascadeProject } = menu;
+              setMenu((current) => (current ? { ...current, deleting: true } : current));
+              deleteNode(node, cascadeSessions !== undefined, cascadeProject !== undefined);
             }}
-            onCancel={() => setMenu((current) => (current ? { ...current, askDelete: false } : current))}
+            onCancel={() => setMenu((current) => (current ? { ...current, askDelete: false, cascadeSessions: undefined, cascadeProject: undefined, deleting: false } : current))}
           />
         )}
       </SidebarMenu>

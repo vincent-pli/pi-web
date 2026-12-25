@@ -29,3 +29,16 @@ export function allowFileRoot(root: string): void {
   getAdditionalAllowedRoots().add(normalizedRoot);
   globalThis.__piAllowedRootsCache?.roots.add(normalizedRoot);
 }
+
+/**
+ * Undoes a grant. When the last session that lived in a folder goes, the path
+ * is a directory under a root again, and the grant would only outlive it and
+ * block deleting the folder. Roots for paths that no longer exist are dropped
+ * by resolveRealRoot anyway; this keeps the bookkeeping honest while they do.
+ */
+export function revokeFileRoot(root: string): void {
+  if (!root) return;
+  const normalizedRoot = normalizeSlashes(root);
+  getAdditionalAllowedRoots().delete(normalizedRoot);
+  globalThis.__piAllowedRootsCache?.roots.delete(normalizedRoot);
+}

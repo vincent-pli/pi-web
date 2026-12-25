@@ -1,6 +1,5 @@
 "use client";
 
-import Image from "next/image";
 import { useState, type FormEvent } from "react";
 import { EyeIcon, EyeOffIcon } from "@/components/PasswordIcons";
 import { I18nProvider, useI18n } from "@/hooks/useI18n";
@@ -53,9 +52,12 @@ function LoginForm() {
     <main className="web-login-page">
       <div className="web-login-shell">
         <header className="web-login-brand">
-          <Image src="/icons/icon-192.png" width={52} height={52} alt="" priority />
+          <svg className="web-login-brand-logo" width="52" height="52" viewBox="0 0 64 64" aria-hidden="true">
+            <rect className="web-login-brand-logo-tile" width="64" height="64" rx="14" />
+            <path fill="#fff" fillRule="evenodd" transform="translate(7.68 7.68) scale(0.76)" d="M59 32 45.5 55.4 18.5 55.4 5 32 18.5 8.6 45.5 8.6Z M37 13 24 35h7l-3 16 13-22h-7Z" />
+          </svg>
           <div>
-            <h1>Pi Web</h1>
+            <h1>AI 工作台</h1>
             <p>{t("auth.prompt")}</p>
           </div>
         </header>

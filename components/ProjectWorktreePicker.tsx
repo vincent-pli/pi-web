@@ -11,10 +11,12 @@ import {
   type ProjectWorktreeContext,
   type WorktreeChoice,
 } from "@/lib/new-session-context";
+import { DEFAULT_CWD_NAME } from "@/lib/workspace-name";
+import { useUiProfile } from "@/lib/ui-profile";
 import { projectNameOf } from "@/lib/session-tree";
 import { ActivitySummary } from "./SessionTree";
 import { SidebarMenu, type SidebarMenuAnchor, type SidebarMenuItem } from "./SidebarMenu";
-import { BranchIcon, ChevronIcon, FolderIcon, FolderPlusIcon, PlusIcon, TrashIcon } from "./SidebarIcons";
+import { BranchIcon, ChevronIcon, FolderIcon, PlusIcon, TrashIcon } from "./SidebarIcons";
 import { WorktreeCreateForm } from "./WorktreeCreateForm";
 import { errorMessage } from "@/lib/errors";
 
@@ -28,7 +30,7 @@ export type WorktreeRemoval = "removed" | "dirty" | { error: string };
 export interface ProjectWorktreePickerHandle {
   /** The control's button, while it is shown. */
   button(control: ProjectWorktreeControl): HTMLButtonElement | null;
-  /** Opens the control's menu below its button (the sessions tab's "Open another project…"). */
+  /** Opens the control's menu below its button (a focus that fell to the page). */
   openMenu(control: ProjectWorktreeControl): void;
 }
 
@@ -72,6 +74,8 @@ interface Props {
   placeholder?: string;
   /** Shown as ~ in the boxes' paths. */
   homeDir?: string;
+  /** The workspace's path: the default item's tooltip, as the project rows' show their roots. */
+  defaultDirectoryPath?: string;
   /** Running and unread counts by project key: badges in the project menu, and a dot in the files' project box for activity elsewhere. */
   projectActivity?: ReadonlyMap<string, { running: number; unread: number }>;
   /** The files' (stacked or row), without a worktree list: a disabled box saying why (a subdirectory of a checkout, still checking). None for a folder outside git: the project box alone. */
@@ -81,9 +85,8 @@ interface Props {
   handleRef?: Ref<ProjectWorktreePickerHandle>;
   /** A project or checkout other than the one in use was picked, or a checkout was just created. */
   onPick: (target: NewSessionTarget, from: ProjectWorktreeControl) => void;
+  /** The workspace (~/files/工作区): created if needed, then picked. */
   onUseDefaultDirectory: () => void;
-  /** "Open another project…": the folder picker. Focus goes back to `opener` when nothing moves. */
-  onOpenFolder: (opener: HTMLElement | null) => void;
   onRefreshWorktrees: () => void;
   onCreateWorktree: (project: ProjectChoice, branch: string) => Promise<{ path: string } | { error: string }>;
   /** Given, each linked checkout has a remove button (the files tab). */
@@ -206,18 +209,19 @@ export function ProjectWorktreePicker({
   label,
   placeholder = "",
   homeDir,
+  defaultDirectoryPath,
   projectActivity,
   worktreeHint = null,
   newWorktreeTitle,
   handleRef,
   onPick,
   onUseDefaultDirectory,
-  onOpenFolder,
   onRefreshWorktrees,
   onCreateWorktree,
   onRemoveWorktree,
 }: Props) {
   const { t } = useI18n();
+  const profile = useUiProfile();
   const [menu, setMenu] = useState<MenuState | null>(null);
   const menuRef = useRef(menu);
   menuRef.current = menu;
@@ -233,16 +237,29 @@ export function ProjectWorktreePicker({
   // The files' picker, either way its boxes are laid out.
   const stacked = layout !== "inline";
   const inline = !stacked;
-  // The menus on a desktop look as main's dropdowns did: whole paths,
-  // "Custom path…", the "New worktree…" form under the list, a dirty
-  // checkout's question in its row. A phone keeps the sheet.
+  // The menus on a desktop look as main's dropdowns did: the "New worktree…"
+  // form under the list, a dirty checkout's question in its row. A phone keeps
+  // the sheet.
   const classic = !mobile;
   const { project, worktrees } = context;
   const current = currentWorktreeOf(context);
+  // In simple mode the file tree starts inside the workspace and its name
+  // shows nowhere else, so every place that names that project says root: the
+  // box, the menu rows and the menu's own item. A name the user gave the
+  // project still wins.
+  const workspaceLabel = (root: string) =>
+    profile === "simple" && defaultDirectoryPath !== undefined && root === defaultDirectoryPath
+      ? t("sidebar.rootDirectory")
+      : null;
+  const described = describeProjectChoices(projectChoices(context)).map(({ choice, name, note }) => ({
+    choice,
+    name: choice.alias === undefined ? workspaceLabel(choice.root) ?? name : name,
+    note,
+  }));
   // Inline, the project's name as the menus name it: its display name, else
   // its folder's, with the parent folder only where two projects share it.
   const projectName = inline && project
-    ? describeProjectChoices(projectChoices(context)).find(({ choice }) => choice.key === project.key)
+    ? described.find(({ choice }) => choice.key === project.key)
     : undefined;
 
   useEffect(() => {
@@ -355,18 +372,16 @@ export function ProjectWorktreePicker({
   };
 
   const projectItems = (): SidebarMenuItem[] => {
-    const choices = describeProjectChoices(projectChoices(context)).map(({ choice, name, note }): SidebarMenuItem => {
+    const choices = described.map(({ choice, name, note }): SidebarMenuItem => {
       const activity = projectActivity?.get(choice.key);
-      // A desktop shows the whole path, unless the user named the project:
-      // then that name alone, in the same code type; the tooltip keeps the path.
-      const wholePath = classic && choice.alias === undefined;
+      // The folder's name alone, every layout: the app stays path-free, the
+      // tooltip keeps the path for who wants it. A shared name keeps its
+      // parent as a note (the part that tells them apart).
       return {
         type: "item",
         id: `project:${choice.key}`,
-        label: wholePath ? displayPath(choice.root, homeDir) : name,
-        note: wholePath ? undefined : note ?? undefined,
-        mono: classic,
-        path: wholePath,
+        label: name,
+        note: note ?? undefined,
         title: choice.root,
         checked: choice.key === project?.key,
         badge: activity ? <ActivitySummary running={activity.running} unread={activity.unread} t={t} /> : undefined,
@@ -376,25 +391,29 @@ export function ProjectWorktreePicker({
         },
       };
     });
-    // No project yet (a first run): the two folder items alone, no line above them.
-    const separator: SidebarMenuItem[] = choices.length > 0 ? [{ type: "separator", id: "separator" }] : [];
+    // The workspace the sessions' folders live in is not a project until a
+    // session sits in it: this item is the only way there. Once its project is
+    // listed, the rows above reach the same folder, and the item would name it
+    // twice, so it stays out.
+    const listedAsProject = defaultDirectoryPath !== undefined
+      && choices.some((item) => item.type === "item" && item.title === defaultDirectoryPath);
+    const defaultItem: SidebarMenuItem = {
+      type: "item",
+      id: "default-directory",
+      // Simple mode's file tree starts inside the workspace, its name showing
+      // nowhere: the item says root. Full mode's tree lists the folder, and
+      // the item names it like its row does.
+      label: profile === "simple" ? t("sidebar.rootDirectory") : DEFAULT_CWD_NAME,
+      icon: <FolderIcon size={13} />,
+      title: defaultDirectoryPath,
+      onSelect: () => onUseDefaultDirectory(),
+    };
+    // No project yet (a first run): the workspace item alone, no line above it.
+    const separator: SidebarMenuItem[] = !listedAsProject && choices.length > 0 ? [{ type: "separator", id: "separator" }] : [];
     return [
       ...choices,
       ...separator,
-      {
-        type: "item",
-        id: "default-directory",
-        label: t("sidebar.useDefaultDirectory"),
-        icon: <FolderIcon size={13} />,
-        onSelect: () => onUseDefaultDirectory(),
-      },
-      {
-        type: "item",
-        id: "open-folder",
-        label: t(classic ? "sidebar.customPath" : "sidebar.openOtherProject"),
-        icon: classic ? <PlusIcon size={13} /> : <FolderPlusIcon size={13} />,
-        onSelect: () => onOpenFolder(menu?.opener ?? null),
-      },
+      ...(listedAsProject ? [] : [defaultItem]),
     ];
   };
 
@@ -525,22 +544,20 @@ export function ProjectWorktreePicker({
         aria-expanded={menu?.kind === "project"}
         onClick={(event) => openMenu("project", event.currentTarget)}
       >
-        {/* Inline: a folder icon, the name (cut at its end) and a chevron;
-            the tooltip is the path. The files': the whole path, cut at its
-            left (the folder name at its end is what tells paths apart), no
-            icon and no chevron: the path is the box. A project the user
-            named shows that name; the tooltip keeps the path. */}
+        {/* Inline adds a folder icon and a chevron; every layout shows the
+            name (a twin's parent before it, cut, the "/" never), the
+            tooltip keeping the path. A project the user named shows that
+            name instead. */}
         {inline && <FolderIcon size={12} className="project-picker-icon" />}
-        {/* A twin's parent folder is cut before its name, the "/" never. */}
-        {inline && project ? (
-          <span className="project-picker-name">
-            {project.alias === undefined && projectName?.note && <><span className="project-picker-parent">{projectName.note}</span>/</>}
-            <span className="project-picker-leaf">{project.alias ?? projectName?.name ?? projectNameOf(project.root)}</span>
-          </span>
-        ) : project?.alias !== undefined ? (
-          <span className="project-picker-label is-alias">{project.alias}</span>
-        ) : project ? (
-          <span className="project-picker-path"><span>{displayPath(project.root, homeDir)}</span></span>
+        {project ? (
+          project.alias !== undefined ? (
+            <span className="project-picker-label is-alias">{project.alias}</span>
+          ) : (
+            <span className="project-picker-name">
+              {projectName?.note && <><span className="project-picker-parent">{projectName.note}</span>/</>}
+              <span className="project-picker-leaf">{workspaceLabel(project.root) ?? (projectName?.name ?? projectNameOf(project.root))}</span>
+            </span>
+          )
         ) : (
           <span className="project-picker-label">{placeholder}</span>
         )}

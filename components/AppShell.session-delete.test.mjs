@@ -17,7 +17,7 @@ function handleSessionDeletedBody() {
 // Runs the actual callback in a vm sandbox. `capturedSelectedSession` models
 // the stale state the closure captured at the delete click; `active` is what
 // the render-synced ref holds when the DELETE finally completes.
-function runHandleSessionDeleted(capturedSelectedSession, active) {
+function runHandleSessionDeleted(capturedSelectedSession, active, fallbackCwd) {
   const state = {
     setSelectedSession: [],
     setNewSessionCwd: [],
@@ -44,8 +44,9 @@ function runHandleSessionDeleted(capturedSelectedSession, active) {
     setActiveTopPanel() {},
     useCallback: (callback) => callback,
   });
+  const arg = fallbackCwd !== undefined ? `, ${JSON.stringify(fallbackCwd)}` : "";
   vm.runInContext(stripTypeScriptTypes(`${handleSessionDeletedBody()}
-    handleSessionDeleted("gone-session");
+    handleSessionDeleted("gone-session"${arg});
   `), context);
   return state;
 }
@@ -88,6 +89,78 @@ test("a delete completing while the user is still on it falls back to the empty 
   assert.ok(state.newSessionDraftId);
   assert.equal(state.sessionKey, 1, "chat remounts as a fresh composer");
   assert.equal(state.routerReplaced, `?cwd=${encodeURIComponent("/project-a")}`);
+});
+
+test("a cascade delete lands the fresh composer in the fallback cwd, not the gone one", () => {
+  const session = { id: "gone-session", cwd: "/project-a", projectKey: "/project-a" };
+  const state = runHandleSessionDeleted(session, session, "/parent");
+  assert.equal(state.refreshBumped, true);
+  assert.deepEqual(state.setSelectedSession, [null]);
+  assert.deepEqual(state.setNewSessionCwd, ["/parent"]);
+  assert.equal(state.sessionKey, 1, "chat remounts as a fresh composer");
+  assert.equal(state.routerReplaced, `?cwd=${encodeURIComponent("/parent")}`);
+});
+
+// Runs the actual callback in a vm sandbox; the file-tab state is empty, so
+// only the cascade reconciliation (clearDraft + handleSessionDeleted per id)
+// is observable.
+function runHandleFileEntryDeleted(deleted, deletedSessions, active = null) {
+  const state = { sessionsCleared: [], sessionsDeleted: [] };
+  const start = source.indexOf("  const handleFileEntryDeleted = useCallback");
+  const end = source.indexOf("  const handleOpenLinkedFile = useCallback", start);
+  assert.notEqual(start, -1, "handleFileEntryDeleted callback not found");
+  assert.notEqual(end, -1, "handleOpenLinkedFile callback not found after handleFileEntryDeleted");
+  const context = vm.createContext({
+    dropFileDrafts() {},
+    movedFilePath: () => null,
+    dropDeletedFileTabs: (tabs) => tabs,
+    fileTabs: [],
+    panelStripIds: [],
+    panelTabAfterClosing: () => null,
+    setFileTabs() {},
+    setActiveFileTabId() {},
+    setRightPanelOpen() {},
+    fileWorkspaceStatesRef: { current: new Map() },
+    getFileDirectory: (p) => p.slice(0, p.lastIndexOf("/")),
+    selectedSessionRef: { current: active },
+    clearDraft: (id) => state.sessionsCleared.push(id),
+    handleSessionDeleted: (id, fallback) => state.sessionsDeleted.push([id, fallback]),
+    useCallback: (callback) => callback,
+  });
+  vm.runInContext(stripTypeScriptTypes(`${source.slice(start, end)}
+    handleFileEntryDeleted(${JSON.stringify(deleted)}, ${JSON.stringify(deletedSessions)});
+  `), context);
+  return state;
+}
+
+test("a folder delete that cascaded over sessions reconciles each into the folder's parent", () => {
+  const state = runHandleFileEntryDeleted("/home/me/files/gone", ["a", "b"]);
+  assert.deepEqual(state.sessionsCleared, ["a", "b"]);
+  assert.deepEqual(state.sessionsDeleted, [["a", "/home/me/files"], ["b", "/home/me/files"]]);
+});
+
+test("a delete without a cascade reconciles no sessions", () => {
+  const state = runHandleFileEntryDeleted("/home/me/files/notes.txt", []);
+  assert.deepEqual(state.sessionsCleared, []);
+  assert.deepEqual(state.sessionsDeleted, []);
+});
+
+test("a cascade delete of the viewed session's folder clears it into the parent", () => {
+  const state = runHandleFileEntryDeleted("/home/me/files/gone", ["a"], { id: "a", cwd: "/home/me/files/gone" });
+  assert.deepEqual(state.sessionsCleared, ["a"]);
+  assert.deepEqual(state.sessionsDeleted, [["a", "/home/me/files"]]);
+});
+
+test("the viewed session's cwd vanishing with the folder clears it even when unreported", () => {
+  const state = runHandleFileEntryDeleted("/home/me/files/gone", [], { id: "orphan", cwd: "/home/me/files/gone" });
+  assert.deepEqual(state.sessionsCleared, ["orphan"]);
+  assert.deepEqual(state.sessionsDeleted, [["orphan", "/home/me/files"]]);
+});
+
+test("a sibling folder's session is left alone by the cascade", () => {
+  const state = runHandleFileEntryDeleted("/home/me/files/gone", [], { id: "other", cwd: "/home/me/files/gone2" });
+  assert.deepEqual(state.sessionsCleared, []);
+  assert.deepEqual(state.sessionsDeleted, []);
 });
 
 test("a side chat's stored draft goes only once its delete succeeded", async () => {

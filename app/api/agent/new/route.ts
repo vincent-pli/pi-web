@@ -63,8 +63,10 @@ export async function POST(req: Request) {
     });
 
     // Keep the files-route allowed-roots cache (see app/api/files/[...path]/route.ts)
-    // in sync so the new cwd is immediately readable via /api/files. Without this,
-    // a file request under a brand-new cwd would 403 for up to the cache TTL.
+    // in sync so the new cwd is immediately readable via /api/files and its folder
+    // already reads as a project (the folder of a session not on disk yet must not
+    // be deletable from the file panel). deleteSessions() revokes the grant when
+    // the last session in the folder goes, so it cannot outlive the session.
     allowFileRoot(cwd);
     invalidateSessionListCache();
 

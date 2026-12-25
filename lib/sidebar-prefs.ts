@@ -298,7 +298,7 @@ export function saveChangesViewMode(
  * Folders the worktree listing last found outside any git repository, oldest
  * first. The sidebar knows them before its listing answers, after a reload
  * too, so such a folder never shows the "checking" worktree box only to drop
- * it and widen the project box (the default dated folder is one).
+ * it and widen the project box (the workspace is one).
  */
 export function loadNonGitCwds(storage: StorageLike | null = getBrowserStorage()): string[] {
   if (!storage) return [];

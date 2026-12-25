@@ -117,7 +117,9 @@ async function forkIntoCwd(id: string, sourcePath: string, cwd: string) {
   cacheSessionPath(fork.sessionId, fork.path);
   invalidateSessionListCache();
   // The copy's folder is a project the file routes may serve, as a new
-  // session's is (POST /api/agent/new).
+  // session's is (POST /api/agent/new): the folder of a session not on disk yet
+  // must not be deletable from the file panel, and deleteSessions() revokes the
+  // grant when the last session in the folder goes.
   allowFileRoot(cwd);
   const info = await readSessionInfo(fork.path);
   if (!info) throw new Error("The forked session could not be read");

@@ -6,7 +6,8 @@
  * is re-pointed at the nearest ancestor still there (`parentSession` is
  * display metadata only, so the rewrite is safe). Open wrappers are shut down,
  * subagents before their parents, before the files go; then the pins and
- * archive times of every deleted id are forgotten.
+ * archive times of every deleted id are forgotten, and a folder's browse grant
+ * goes with the last session that lived in it.
  *
  * One call lists the catalogue and reads each folder once, however many
  * sessions it deletes: a project's hundreds of sessions deleted one request
@@ -27,6 +28,7 @@ import {
   resolveSessionPath,
 } from "./session-reader";
 import { sessionPathKey } from "./session-path";
+import { normalizeSlashes, revokeFileRoot } from "./allowed-roots";
 import { forgetSessionUiState } from "./session-ui-state";
 import { readSubagentRun, SUBAGENT_META_TYPE } from "./subagents";
 import { readSideRelation } from "./side-session";
@@ -256,6 +258,24 @@ export async function deleteSessions(
     await forgetSessionUiState(deletedSessionIds);
   } catch (error) {
     console.warn(`[pi-web] could not clear the sidebar state of deleted sessions: ${errorMessage(error)}`);
+  }
+  // A folder loses its project grant when the last session that lived in it
+  // goes: with no session left referencing the path, it is a directory under
+  // a root again, and the grant would only block deleting the folder.
+  const remaining = mergeSessionLists(
+    await listAllSessions({ force: true }),
+    getRpcSessionInfos({ includeTransient: true }),
+  );
+  const stillReferenced = new Set<string>();
+  for (const session of remaining) {
+    if (session.cwd) stillReferenced.add(normalizeSlashes(session.cwd));
+    if (session.projectRoot) stillReferenced.add(normalizeSlashes(session.projectRoot));
+  }
+  for (const deletedId of deletedSessionIds) {
+    const deletedSession = sessions.find((session) => session.id === deletedId);
+    for (const root of [deletedSession?.cwd, deletedSession?.projectRoot]) {
+      if (root && !stillReferenced.has(normalizeSlashes(root))) revokeFileRoot(root);
+    }
   }
   invalidateSessionListCache();
   return { deleted: [...deletedSessionIds], missing, running };

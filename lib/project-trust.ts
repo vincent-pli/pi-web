@@ -228,7 +228,7 @@ const NESTED_PROJECT_SCAN_SKIP = new Set(["node_modules", ".git", ".pi", ".agent
  * `TRUST_REQUIRING_PROJECT_ENTRIES`, a `.pi` that is a link to nothing, or
  * `.agents/skills`, all by `lstat`) and no decision of its own or between it
  * and `cwd`. An exact decision below wins over the new one anyway. Fresh
- * folders are mostly containers (`~/work`, `~/code`, a dated `~/pi-cwd`
+ * folders are mostly containers (`~/work`, `~/code`, a dated `~/files`
  * folder), which often hold repositories Pi Web has never opened, and
  * trusting the container would load such a repository's `.pi/extensions` and
  * connect its `.pi/mcp.json` with no dialog the first time it is opened.

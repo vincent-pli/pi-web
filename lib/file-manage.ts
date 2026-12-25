@@ -2,6 +2,12 @@ import fs from "fs";
 import path from "path";
 import { hasParentDirectorySegment, hasWindowsStreamSegment, isPathWithinRoots, resolveRealRoots } from "./path-security";
 import { isGitName, validateUploadFileNames } from "./file-upload";
+import { defaultCwdRoot, ensureDirectoryExists } from "./default-cwd";
+import { resolveExistingPath, samePath } from "./paths";
+import { listAllSessions, mergeSessionLists } from "./session-reader";
+import { getRpcSessionInfos, getRunningRpcSessionIds } from "./rpc-manager";
+import { deleteSessions } from "./session-delete";
+import type { SessionInfo } from "./types";
 
 /**
  * The explorer's three writes besides uploads: create a folder, move or rename
@@ -10,7 +16,8 @@ import { isGitName, validateUploadFileNames } from "./file-upload";
  * so a link is moved or deleted itself, never what it points to.
  */
 export class FileManageError extends Error {
-  constructor(readonly status: number, message: string) {
+  /** Extra structured fields for the error body (the folder's session count). */
+  constructor(readonly status: number, message: string, readonly data?: Record<string, unknown>) {
     super(message);
   }
 }
@@ -77,8 +84,11 @@ export interface ManagedEntry {
  * An entry inside the allowed roots, named inside its real parent: the path
  * is that entry, a link itself rather than its target, and `stat` is its
  * `lstat`. The file viewer's save checks its file the same way.
+ *
+ * Deletes skip the last refusal: a folder that holds a project may go, but
+ * only after its sessions have been deleted too (`deleteEntry` enforces that).
  */
-export function resolveManagedEntry(entryPath: string, allowedRoots: Set<string>): ManagedEntry {
+export function resolveManagedEntry(entryPath: string, allowedRoots: Set<string>, options: { forDelete?: boolean } = {}): ManagedEntry {
   const name = path.basename(entryPath);
   if (isGitName(name)) throw new FileManageError(403, "Cannot change .git");
   if (
@@ -100,7 +110,7 @@ export function resolveManagedEntry(entryPath: string, allowedRoots: Set<string>
   }
   // A project folder, or a folder holding one (a worktree under the project),
   // belongs to the sidebar, not the file tree.
-  if (stat.isDirectory()) {
+  if (stat.isDirectory() && !options.forDelete) {
     for (const root of resolveRealRoots(allowedRoots)) {
       if (isPathWithinRoots(root, new Set([resolved]))) {
         throw new FileManageError(403, "Cannot change a folder that holds a project");
@@ -110,11 +120,35 @@ export function resolveManagedEntry(entryPath: string, allowedRoots: Set<string>
   return { path: resolved, stat };
 }
 
+/** True when an allowed root (a session's cwd or project root) lies under `directory`. */
+export function holdsProjectRoot(directory: string, allowedRoots: Set<string>): boolean {
+  for (const root of resolveRealRoots(allowedRoots)) {
+    if (isPathWithinRoots(root, new Set([directory]))) return true;
+  }
+  return false;
+}
+
+/** The sessions whose cwd lies under `directory`, disk rows plus live wrappers. */
+async function sessionsUnderDirectory(directory: string): Promise<SessionInfo[]> {
+  const sessions = mergeSessionLists(
+    await listAllSessions({ force: true }),
+    getRpcSessionInfos({ includeTransient: true }),
+  );
+  return sessions.filter((session) => {
+    if (!session.cwd) return false;
+    // The recorded cwd is resolved but not realpath'd; the directory is real.
+    return isPathWithinRoots(resolveExistingPath(session.cwd), new Set([directory]));
+  });
+}
+
 function foldName(value: string): string {
   return value.normalize("NFC").toLowerCase();
 }
 
-export async function createDirectory(parent: string, name: unknown, allowedRoots: Set<string>): Promise<string> {
+export async function createDirectory(parent: string, name: unknown, allowedRoots: Set<string>, workRoot: string = defaultCwdRoot()): Promise<string> {
+  // First run: the work directory is created by its first folder, so the
+  // panel's top "New folder" has a parent before any session exists.
+  if (samePath(parent, workRoot)) ensureDirectoryExists(workRoot);
   const directory = resolveManagedDirectory(parent, allowedRoots);
   const target = path.join(directory, validateEntryName(name));
   try {
@@ -174,7 +208,58 @@ export async function moveEntry(
   return target;
 }
 
-export async function deleteEntry(source: string, allowedRoots: Set<string>): Promise<void> {
-  const entry = resolveManagedEntry(source, allowedRoots);
+export interface DeleteEntryOptions {
+  /**
+   * The second step of a two-step folder delete: the first step answered 409
+   * with the folder's session count, the user confirmed, and the sessions go
+   * first.
+   */
+  confirmSessions?: boolean;
+  /**
+   * The second step for a registered project no session lives in: the first
+   * call answers 409 with `project`, the user confirmed, and the folder goes.
+   * Its grants go stale with the path (resolveRealRoot skips it), so nothing
+   * else is undone.
+   */
+  confirmProject?: boolean;
+}
+
+/**
+ * Deletes an entry. A folder that holds sessions goes in two steps: the first
+ * call answers 409 with `sessions` (the count of the sessions whose cwd lies
+ * under it, recursively) and deletes nothing; the confirmed call deletes those
+ * sessions — their subagent sessions with them — and then the folder. A folder
+ * running a session is refused until the turn ends. A registered project no
+ * session lives in goes in two steps the same way: 409 with `project`, then
+ * the confirmed delete. The answer is the cascade's deleted session ids, so
+ * the page reconciles each one like a row delete.
+ */
+export async function deleteEntry(source: string, allowedRoots: Set<string>, options: DeleteEntryOptions = {}): Promise<string[]> {
+  const entry = resolveManagedEntry(source, allowedRoots, { forDelete: true });
+  let deletedSessionIds: string[] = [];
+  if (entry.stat.isDirectory() && holdsProjectRoot(entry.path, allowedRoots)) {
+    const affected = await sessionsUnderDirectory(entry.path);
+    if (affected.length === 0) {
+      if (!options.confirmProject) {
+        throw new FileManageError(409, "This folder is a registered project", { project: 1 });
+      }
+    } else {
+      const running = new Set(getRunningRpcSessionIds());
+      if (affected.some((session) => running.has(session.id))) {
+        throw new FileManageError(409, "A session in this folder is still running; wait for it to finish");
+      }
+      if (!options.confirmSessions) {
+        throw new FileManageError(409, `This folder holds ${affected.length} session(s)`, { sessions: affected.length });
+      }
+      // keepRunning guards the race: a turn that starts between the check above
+      // and here is left alone, and the folder stays until the retry.
+      const result = await deleteSessions(affected.map((session) => session.id), { keepRunning: true });
+      if (result.running.length > 0) {
+        throw new FileManageError(409, "A session in this folder started running; try again");
+      }
+      deletedSessionIds = result.deleted;
+    }
+  }
   await fs.promises.rm(entry.path, { recursive: entry.stat.isDirectory() });
+  return deletedSessionIds;
 }

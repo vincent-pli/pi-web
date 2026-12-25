@@ -7,7 +7,7 @@ const jiti = createJiti(import.meta.url, { jsx: { runtime: "automatic" }, tsconf
 const React = await jiti.import("react");
 const { renderToStaticMarkup } = await jiti.import("react-dom/server");
 const { I18nProvider } = await jiti.import("@/hooks/useI18n");
-const { DiffView, SplitDiffView, highlightedSourceView, lightweightSourceRows } = await jiti.import("./FileViewer.tsx");
+const { DiffView, FileViewer, SplitDiffView, highlightedSourceView, lightweightSourceRows } = await jiti.import("./FileViewer.tsx");
 const {
   FILE_CODE_STYLE,
   FILE_LINE_NUMBER_STYLE,
@@ -226,4 +226,18 @@ test("a link's chunks stop loading by themselves once one fails", () => {
   assert.ok(effect, "the auto-load effect is found");
   assert.match(effect, /if \([^)]*\berror\b[^)]*\) return;/);
   assert.match(effect, /\}, \[[^\]]*\berror\b[^\]]*\]\);$/);
+});
+
+test("an xlsx file dispatches to the workbook preview, not the binary view", () => {
+  const html = renderToStaticMarkup(
+    React.createElement(I18nProvider, null, React.createElement(FileViewer, {
+      filePath: "/tmp/ledger.xlsx",
+      cwd: "/tmp",
+      sourceSessionId: null,
+      onOpenFile: () => {},
+    })),
+  );
+  assert.match(html, /Excel preview/);
+  assert.match(html, /Loading/);
+  assert.doesNotMatch(html, /Binary file/);
 });

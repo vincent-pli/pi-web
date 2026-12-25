@@ -26,7 +26,7 @@ function isPathWithinRoot(target: string, root: string): boolean {
   return comparable === comparableRoot || comparable.startsWith(rootWithSep);
 }
 
-function resolveRealRoot(root: string): string | undefined {
+export function resolveRealRoot(root: string): string | undefined {
   try {
     return fs.realpathSync(root);
   } catch {

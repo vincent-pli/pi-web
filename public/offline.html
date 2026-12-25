@@ -1,10 +1,10 @@
 <!doctype html>
-<html lang="en">
+<html lang="zh-CN">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="theme-color" content="#1a1a1a" />
-    <title>Pi Web is offline</title>
+    <title>AI 工作台当前离线</title>
     <style>
       :root {
         color-scheme: dark;
@@ -30,10 +30,14 @@
         text-align: center;
       }
 
-      img {
+      svg.offline-logo {
         width: 88px;
         height: 88px;
         margin-bottom: 24px;
+      }
+
+      .offline-logo-tile {
+        fill: #da251d;
       }
 
       h1 {
@@ -74,10 +78,13 @@
   </head>
   <body>
     <main>
-      <img src="/icons/icon-192.png" alt="" />
-      <h1>Pi Web is offline</h1>
-      <p>Reconnect to the local Pi Web server, then try again.</p>
-      <button type="button" onclick="location.reload()">Try again</button>
+      <svg class="offline-logo" viewBox="0 0 64 64" aria-hidden="true">
+        <rect class="offline-logo-tile" width="64" height="64" rx="14" />
+        <path fill="#fff" fill-rule="evenodd" transform="translate(7.68 7.68) scale(0.76)" d="M59 32 45.5 55.4 18.5 55.4 5 32 18.5 8.6 45.5 8.6Z M37 13 24 35h7l-3 16 13-22h-7Z" />
+      </svg>
+      <h1>AI 工作台当前离线</h1>
+      <p>请重新连接服务器后重试。</p>
+      <button type="button" onclick="location.reload()">重试</button>
     </main>
   </body>
 </html>

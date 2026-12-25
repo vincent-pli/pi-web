@@ -1,9 +1,19 @@
 import assert from "node:assert/strict";
 import { chmod, mkdir, mkdtemp, rm } from "node:fs/promises";
+import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { createJiti } from "jiti";
+
+const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "pi-web-cwd-validate-")));
+fs.writeFileSync(path.join(root, "gitconfig"), "");
+process.env.PI_CODING_AGENT_DIR = path.join(root, "agent");
+process.env.GIT_CONFIG_NOSYSTEM = "1";
+process.env.GIT_CONFIG_GLOBAL = path.join(root, "gitconfig");
+process.env.XDG_CONFIG_HOME = path.join(root, "xdg");
+process.env.GIT_CEILING_DIRECTORIES = root;
+test.after(() => fs.rmSync(root, { recursive: true, force: true }));
 
 const jiti = createJiti(import.meta.url, {
   alias: { "@": process.cwd() },
@@ -12,6 +22,7 @@ const jiti = createJiti(import.meta.url, {
 });
 const { POST } = await jiti.import("./route.ts");
 const { projectIdentityKey } = await jiti.import("../../../../lib/project-identity.ts");
+const { getAdditionalAllowedRoots } = await jiti.import("../../../../lib/allowed-roots.ts");
 
 test("validated cwd responses include server-resolved project identity", async (t) => {
   const cwd = await mkdtemp(path.join(os.tmpdir(), "pi-web-cwd-validate-"));
@@ -71,4 +82,33 @@ test("on Windows, a ~\\ path is the folder under home, not under the server's cw
   const { status, body } = await validate(`~\\${path.basename(inside)}`);
   assert.equal(status, 200);
   assert.equal(body.cwd, inside);
+});
+
+test("a folder under the work directory validates without an extra grant", async () => {
+  const previousHome = process.env.HOME;
+  const fakeHome = fs.realpathSync(fs.mkdtempSync(path.join(root, "home-")));
+  const project = path.join(fakeHome, "files", "first-project");
+  fs.mkdirSync(project, { recursive: true });
+  process.env.HOME = fakeHome;
+  try {
+    const { status, body } = await validate(project);
+    assert.equal(status, 200);
+    assert.equal(body.success, true);
+    assert.equal(body.cwd, project);
+    assert.equal(body.projectRoot, project);
+    // Browsing stays covered by the permanent work root; a per-folder grant
+    // would outlive the folder's sessions and block deleting the folder.
+    assert.ok(!getAdditionalAllowedRoots().has(project));
+  } finally {
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+  }
+});
+
+test("a folder outside the work directory keeps its grant", async () => {
+  const outside = path.join(root, "outside-project");
+  fs.mkdirSync(outside, { recursive: true });
+  const { status } = await validate(outside);
+  assert.equal(status, 200);
+  assert.ok(getAdditionalAllowedRoots().has(outside));
 });

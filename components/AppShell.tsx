@@ -37,7 +37,7 @@ import { useResizablePanel } from "@/hooks/useResizablePanel";
 import { useAudio } from "@/hooks/useAudio";
 import { noteSessionNavigation } from "@/lib/session-view-prefetch";
 import { copyText } from "@/lib/clipboard";
-import { getFileName, normalizeFilePathSlashes } from "@/lib/file-paths";
+import { getFileDirectory, getFileName, normalizeFilePathSlashes } from "@/lib/file-paths";
 import { buildAtMentionText, buildAtMentionsText, buildFileLineMentionText } from "@/lib/file-fuzzy";
 import {
   claimExtensionAttentionNotification,
@@ -90,6 +90,7 @@ import { createSideChat, deleteFamilyMember } from "@/lib/side-chat-client";
 import { sideChatHit } from "@/lib/session-search-hit";
 import { getAgentStripMembers, getAgentsBadge, getSessionFamily, isHiddenRelation, sideChatTitle } from "@/lib/session-family";
 import { getLastSettingsSection, settingsSectionRequiresProject, type ModelsSettingsTarget, type SettingsSection } from "@/lib/settings-navigation";
+import { readUiProfile, UiProfileContext } from "@/lib/ui-profile";
 import { focusIfLost } from "@/lib/stacked-dialog";
 import { loadAgentStripLocked, saveAgentStripLocked } from "@/lib/agent-strip-lock";
 import { claimDoneChime } from "@/lib/done-chime";
@@ -140,6 +141,11 @@ export function AppShell() {
   const { locale, t: translate } = useI18n();
   const isMobile = useIsMobile();
   const isNarrowMobile = useIsNarrowMobile();
+  // Simple mode trims the technical surfaces for a non-technical audience
+  // (lib/ui-profile.ts); `?ui=full` restores them for an operator. Read once
+  // here and handed down through the context so the tree renders one surface.
+  const uiProfile = readUiProfile();
+  const simple = uiProfile === "simple";
   useViewportHeight();
 
   // Once the user has granted notification permission, register a Web Push
@@ -496,9 +502,12 @@ export function AppShell() {
   // empty new-session page a provider's pane in Settings › Models.
   const openSettingsSection = useCallback((section: SettingsSection, modelsTarget?: ModelsSettingsTarget) => {
     setSettingsOpenAtHome(false);
-    setSettingsModelsTarget(section === "models" ? modelsTarget ?? null : null);
-    setSettingsSection(section);
-  }, []);
+    // Simple mode hides the technical sections: a deep link into one (a bare /mcp,
+    // a model onboarding) lands on General instead of exposing it.
+    const target = simple && section !== "general" ? "general" : section;
+    setSettingsModelsTarget(target === "models" ? modelsTarget ?? null : null);
+    setSettingsSection(target);
+  }, [simple]);
 
   const handleSidebarToggle = useCallback(() => {
     if (isMobile) {
@@ -987,6 +996,13 @@ export function AppShell() {
     ) {
       return;
     }
+    // A session's own cwd report is not a workspace switch: after a pick the
+    // sidebar reports the cwd it moved to, and the identity it names can lag
+    // the session's (a stale validated entry, or a worktree listing still
+    // fetching the new cwd). Letting that reach the switch branch below would
+    // close the just-picked session and re-open the project's remembered one,
+    // snapping the pick back.
+    if (selectedSession && selectedSession.cwd === cwd) return;
     // Close any session that belongs to a different project — it no longer
     // matches the selected project directory.
     const previousDraftKey = activeNewSessionDraftKeyRef.current;
@@ -1119,15 +1135,8 @@ export function AppShell() {
     }
   }, [activeCwd, changeFileWorkspace, invalidateWorkspaceRestore, isMobile, newSessionCwd, router, selectedSession]);
 
-  // Global keyboard shortcuts (handles Esc, Ctrl+Alt+N etc.)
-  // Ctrl+Alt+N is the sidebar's "+": it starts where that button would, the
-  // project's root in place of a removed worktree's folder (#1875).
-  useGlobalKeyboardShortcuts({
-    onNewSession: (cwd: string) => {
-      if (!sidebarControlRef.current?.startNewSession()) handleNewSession(`kb-${Date.now()}`, cwd);
-    },
-    activeCwd,
-  });
+  // Global keyboard shortcuts (Esc: stop the running agent).
+  useGlobalKeyboardShortcuts();
 
   // Client-built transient SessionInfo (new session / fork) lacks the
   // server-computed projectKey, which the same-project check in
@@ -1338,7 +1347,7 @@ export function AppShell() {
     if (initialLinkedSessionId) skipWorkspaceRestoreRef.current = true;
   }, [initialLinkedSessionId]);
 
-  const handleSessionDeleted = useCallback((sessionId: string) => {
+  const handleSessionDeleted = useCallback((sessionId: string, fallbackCwd?: string | null) => {
     invalidateWorkspaceRestore();
     setRefreshKey((k) => k + 1);
     // The DELETE can outlive a session switch: this callback's captured
@@ -1348,14 +1357,17 @@ export function AppShell() {
     const active = selectedSessionRef.current;
     if (active?.id === sessionId) {
       clearTabOpenSession(sessionId);
-      const cwd = active.cwd;
+      // A cascade folder delete removes the folder itself, so the session's
+      // cwd is gone: land the fresh composer in `fallbackCwd` (the deleted
+      // folder's parent). Any other delete keeps the session's own cwd.
+      const cwd = (fallbackCwd !== undefined ? fallbackCwd : active.cwd) || null;
       const draftId = typeof crypto.randomUUID === "function"
         ? crypto.randomUUID()
         : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
       setNewSessionDraftId(draftId);
       activeNewSessionDraftKeyRef.current = cwd ? `new:${draftId}:${cwd}` : null;
       setSelectedSession(null);
-      setNewSessionCwd(cwd ?? null);
+      setNewSessionCwd(cwd);
       setSessionKey((k) => k + 1);
       setActiveTopPanel((panel) => panel === "debug" ? panel : null);
       router.replace(cwd ? `?cwd=${encodeURIComponent(cwd)}` : (typeof window !== "undefined" ? window.location.pathname : "/"), { scroll: false });
@@ -1406,7 +1418,7 @@ export function AppShell() {
     }
   }, []);
 
-  const handleFileEntryDeleted = useCallback((deleted: string) => {
+  const handleFileEntryDeleted = useCallback((deleted: string, deletedSessions: string[] = []) => {
     dropFileDrafts((filePath) => movedFilePath(filePath, deleted, deleted) !== null);
     const remaining = dropDeletedFileTabs(fileTabs, deleted);
     if (remaining !== fileTabs) {
@@ -1422,20 +1434,30 @@ export function AppShell() {
       const activeTabId = tabs.some((tab) => tab.id === workspace.activeTabId) ? workspace.activeTabId : tabs.at(-1)?.id ?? null;
       fileWorkspaceStatesRef.current.set(key, { ...workspace, tabs, activeTabId, open: workspace.open && activeTabId !== null });
     }
-  }, [fileTabs, panelStripIds]);
+    // A confirmed folder delete cascaded over the sessions in it (the server
+    // deleted them). Reconcile each like a row delete: the list reloads, and
+    // the active one falls back to a fresh composer in the deleted folder's
+    // parent — the folder itself is gone, so its cwd is not a place to land.
+    const parent = getFileDirectory(deleted);
+    for (const sessionId of deletedSessions) {
+      clearDraft(sessionId);
+      handleSessionDeleted(sessionId, parent);
+    }
+    // The selected session's cwd vanished with the folder even when its id was
+    // not reported (already gone, or named differently): clear it, so the page
+    // does not sit on a session whose folder no longer exists.
+    const active = selectedSessionRef.current;
+    const activeCwd = active?.cwd ?? "";
+    if (active && !deletedSessions.includes(active.id)
+      && (activeCwd === deleted || activeCwd.startsWith(`${deleted}/`))) {
+      clearDraft(active.id);
+      handleSessionDeleted(active.id, parent);
+    }
+  }, [fileTabs, handleSessionDeleted, panelStripIds]);
 
   const handleOpenLinkedFile = useCallback((filePath: string, target?: FileLinkTarget) => {
     handleOpenFile(filePath, getFileName(filePath), { sourceSessionId: selectedSession?.id ?? null, target });
   }, [handleOpenFile, selectedSession?.id]);
-
-  const handleOpenTerminal = useCallback((cwd: string) => {
-    const existing = terminalTabs.find((tab) => tab.cwd === cwd);
-    const tab = existing ?? newTerminalTab(cwd);
-    if (!existing) setTerminalTabs((tabs) => [...tabs, tab]);
-    setActiveFileTabId(tab.id);
-    setRightPanelOpen(true);
-    if (isMobile) setSidebarOpen(false);
-  }, [terminalTabs, isMobile]);
 
   // A terminal's + button: another shell in the same folder, in a tab of its own.
   const handleNewTerminal = useCallback((cwd: string) => {
@@ -1629,15 +1651,6 @@ export function AppShell() {
     if (agentTabs.some((tab) => tab.sessionId === selectedSessionId)) handleCloseFileTab(`agent:${selectedSessionId}`);
   }, [agentTabs, handleCloseFileTab, selectedSessionId]);
 
-  const handleViewFullHistory = useCallback(() => {
-    if (!selectedSession) return;
-    window.open(
-      `/api/sessions/${encodeURIComponent(selectedSession.id)}/export?inline=1`,
-      "_blank",
-      "noopener,noreferrer",
-    );
-  }, [selectedSession]);
-
   // Show chat area if a session is selected, or if we have a cwd to start a new session in
   const effectiveNewSessionCwd = newSessionCwd ?? (selectedSession === null && activeCwd ? activeCwd : null);
   const newSessionDraftKey = selectedSession === null && effectiveNewSessionCwd
@@ -1662,9 +1675,6 @@ export function AppShell() {
   // The folder picker answers later: its pick runs the newest closure, guard included.
   const pickNewSessionContextRef = useRef(handlePickNewSessionContext);
   pickNewSessionContextRef.current = handlePickNewSessionContext;
-  const handleOpenFolderForNewSession = useCallback((opener: HTMLElement | null) => {
-    sidebarControlRef.current?.openFolderForNewSession((target) => pickNewSessionContextRef.current(target, "project"), opener);
-  }, []);
   const handleDefaultDirectoryForNewSession = useCallback(() => {
     sidebarControlRef.current?.openDefaultDirectoryForNewSession((target) => pickNewSessionContextRef.current(target, "project"));
   }, []);
@@ -1690,7 +1700,6 @@ export function AppShell() {
       onInitialFocusDone={handleNewSessionBarFocusDone}
       onPick={handlePickNewSessionContext}
       onUseDefaultDirectory={handleDefaultDirectoryForNewSession}
-      onOpenFolder={handleOpenFolderForNewSession}
       onRefreshWorktrees={handleRefreshNewSessionWorktrees}
       onCreateWorktree={handleCreateNewSessionWorktree}
     />
@@ -1775,7 +1784,7 @@ export function AppShell() {
   const activeAgentTab = agentTabs.find((tab) => `agent:${tab.sessionId}` === activeFileTabId) ?? null;
   const activeLongLivedTab = longLivedTabs.find((tab) => tab.id === activeFileTabId) ?? null;
   const activeCwdName = activeCwd ? getFileName(activeCwd) || activeCwd : null;
-  const windowTitle = activeCwdName ? `${activeCwdName} - Pi Web` : "Pi Web";
+  const windowTitle = activeCwdName ? `${activeCwdName} - AI 工作台` : "AI 工作台";
 
   useEffect(() => {
     const syncWindowTitle = () => {
@@ -1808,7 +1817,6 @@ export function AppShell() {
         onOpenFile={handleOpenFile}
         onFileEntryMoved={handleFileEntryMoved}
         onFileEntryDeleted={handleFileEntryDeleted}
-        onOpenTerminal={handleOpenTerminal}
         explorerRefreshKey={explorerRefreshKey}
         onExplorerRefresh={handleExplorerRefresh}
         onAtMention={handleAtMention}
@@ -1820,7 +1828,9 @@ export function AppShell() {
         onSessionsChange={handleSessionsChange}
       />
       <div style={{ padding: "8px", flexShrink: 0, display: "flex", justifyContent: "space-between", gap: 4 }}>
-        {([
+        {/* The Models / Skills shortcuts lead into technical settings; in simple
+            mode only the General gear remains. */}
+        {!simple && ([
           ["models", translate("common.models")],
           ["skills", translate("common.skills")],
         ] as const).map(([section, label]) => {
@@ -1991,66 +2001,6 @@ export function AppShell() {
     if (!mobile && !showChat) return null;
     return (
       <div style={{ display: "flex", alignItems: "stretch", height: "100%" }}>
-        <button
-          type="button"
-          onClick={() => {
-            handleViewFullHistory();
-            if (mobile && isNarrowMobile) setMobileToolbarMoreOpen(true);
-          }}
-          disabled={!selectedSession}
-          title={selectedSession ? translate("history.full") : translate("history.unsaved")}
-          aria-label={translate("history.full")}
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            gap: 6,
-            width: mobile ? TOP_BAR_ICON_BUTTON_SIZE : undefined,
-            height: "100%",
-            padding: mobile ? 0 : "0 12px",
-            background: "none",
-            border: "none",
-            borderTop: "2px solid transparent",
-            borderRight: "1px solid var(--border)",
-            color: selectedSession ? "var(--text-muted)" : "var(--text-dim)",
-            cursor: selectedSession ? "pointer" : "not-allowed",
-            opacity: selectedSession ? 1 : 0.45,
-            flexShrink: 0,
-            fontSize: 11,
-            whiteSpace: "nowrap",
-          }}
-          onMouseEnter={(event) => {
-            if (!selectedSession) return;
-            event.currentTarget.style.color = "var(--text)";
-            event.currentTarget.style.background = "var(--bg-hover)";
-          }}
-          onMouseLeave={(event) => {
-            event.currentTarget.style.color = selectedSession ? "var(--text-muted)" : "var(--text-dim)";
-            event.currentTarget.style.background = "none";
-          }}
-          data-mobile-toolbar-action={mobile ? "history" : undefined}
-        >
-          <svg
-            width={mobile ? 16 : 12}
-            height={mobile ? 16 : 12}
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            style={{
-              color: selectedSession ? "var(--text-muted)" : "var(--text-dim)",
-              flexShrink: 0,
-            }}
-            aria-hidden="true"
-          >
-            <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
-            <path d="M3 3v5h5" />
-            <path d="M12 7v5l3 2" />
-          </svg>
-          {!mobile && <span>{translate("history.label")}</span>}
-        </button>
         {(() => {
           // 上下文压缩后当前消息可能不再包含 user 消息，需同时参考会话文件的消息总数。
           const hasMessages = Boolean(
@@ -2168,6 +2118,8 @@ export function AppShell() {
             hasSession
           />
         ))}
+        {/* System / Tools are developer views; hidden in simple mode. */}
+        {!simple && (<>
         <button
           ref={systemBtnRef}
           type="button"
@@ -2240,6 +2192,7 @@ export function AppShell() {
           </svg>
           {!mobile && <span>{translate("tools.label")}</span>}
         </button>
+        </>)}
       </div>
     );
   };
@@ -2405,7 +2358,7 @@ export function AppShell() {
   // Icon only, right of the chat's actions; on a desktop it takes the bar's free space, so it
   // sits left of the session stats. It only opens or closes its panel: nothing is loaded here.
   const renderDebugButton = (mobile: boolean) => {
-    if (!showChat) return null;
+    if (simple || !showChat) return null;
     const open = activeTopPanel === "debug";
     return (
       <button
@@ -2480,6 +2433,7 @@ export function AppShell() {
   };
 
   return (
+    <UiProfileContext.Provider value={uiProfile}>
     <OpenSessionContext.Provider value={openSessionInPage}>
     <div style={{
       display: "flex",
@@ -3046,7 +3000,11 @@ export function AppShell() {
                   </div>
                   {offerProviders && (
                     <div className="model-onboarding-start">
-                      <ModelOnboarding onOpenModelsSettings={(target) => openSettingsSection("models", target)} />
+                      {/* Simple mode has no self-serve model setup: the operator
+                          configures the model, the user is just pointed to them. */}
+                      {simple
+                        ? <p style={{ fontSize: 13, color: "var(--text-muted)" }}>{translate("workspace.noModelsContactAdmin")}</p>
+                        : <ModelOnboarding onOpenModelsSettings={(target) => openSettingsSection("models", target)} />}
                     </div>
                   )}
                 </div>
@@ -3263,5 +3221,6 @@ export function AppShell() {
       />
     )}
     </OpenSessionContext.Provider>
+    </UiProfileContext.Provider>
   );
 }

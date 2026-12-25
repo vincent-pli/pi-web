@@ -6,12 +6,12 @@ import { useI18n } from "@/hooks/useI18n";
 /**
  * The sidebar's brand with the files below the sessions (its toolbar row,
  * components/SessionSidebar.tsx; the tabs layout has its tabs there), with
- * the old sidebar's easter egg: a click scrambles "Pi Web" into the versions
- * (pi-web's, a "p", pi's) in the accent; they scramble back after
+ * the old sidebar's easter egg: a click scrambles the name into the versions
+ * (this app's, a "p", pi's) in the accent; they scramble back after
  * VERSION_SHOWN_MS, or at once on a second click.
  */
 
-export const BRAND_TEXT = "Pi Web";
+export const BRAND_TEXT = "AI 工作台";
 /** How long the versions stay, counted from the click that showed them. */
 export const VERSION_SHOWN_MS = 3000;
 /** The text settles left to right over its length times this many frames. */
@@ -122,7 +122,12 @@ export function PiWebTitle({ onWidthChange }: {
       aria-label={t("sidebar.brandLabel", { app: appVersion ?? "0.0.0", pi: piVersion ?? "0.0.0" })}
       onClick={handleClick}
     >
-      {text}
+      {/* The deployment's mark (public/icons/logo.svg), gone in the narrowest
+          fit, where the brand's versions take the smaller type. */}
+      <svg className="sidebar-brand-logo" viewBox="0 0 64 64" aria-hidden="true">
+        <path fill="currentColor" fillRule="evenodd" d="M59 32 45.5 55.4 18.5 55.4 5 32 18.5 8.6 45.5 8.6Z M37 13 24 35h7l-3 16 13-22h-7Z" />
+      </svg>
+      <span>{text}</span>
     </button>
   );
 }

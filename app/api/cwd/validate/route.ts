@@ -4,6 +4,7 @@ import { isAbsolute, resolve } from "path";
 import { runtimeHome } from "@/lib/runtime-home";
 import { isHomeRelative } from "@/lib/directory-browser";
 import { allowFileRoot } from "@/lib/file-access";
+import { isUnderDefaultCwdRoot } from "@/lib/default-cwd";
 import { errorMessage } from "@/lib/errors";
 import { cwdMissingBody } from "@/lib/missing-cwd";
 import { projectIdentityKey } from "@/lib/project-identity";
@@ -42,7 +43,10 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: `Path is not a directory: ${cwd}` }, { status: 400 });
     }
 
-    allowFileRoot(normalizedCwd);
+    // A folder under the work directory is already browsable through the
+    // permanent root; granting it would outlive its sessions and block its
+    // deletion from the file panel.
+    if (!isUnderDefaultCwdRoot(normalizedCwd)) allowFileRoot(normalizedCwd);
     const project = await resolveProject(normalizedCwd);
     return NextResponse.json({
       success: true,

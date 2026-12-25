@@ -7,6 +7,7 @@ const jiti = createJiti(import.meta.url, { jsx: { runtime: "automatic" }, tsconf
 const React = await jiti.import("react");
 const { renderToStaticMarkup } = await jiti.import("react-dom/server");
 const { I18nProvider } = await jiti.import("@/hooks/useI18n");
+const { UiProfileContext } = await jiti.import("@/lib/ui-profile");
 const { ProjectWorktreePicker, WorktreeRemoveForm } = await jiti.import("./ProjectWorktreePicker.tsx");
 const { SidebarMenuSurface } = await jiti.import("./SidebarMenu.tsx");
 const source = await readFile(new URL("./ProjectWorktreePicker.tsx", import.meta.url), "utf8");
@@ -35,7 +36,6 @@ function render(props = {}) {
     newWorktreeTitle: "Create a worktree checkout for a branch",
     onPick: noop,
     onUseDefaultDirectory: noop,
-    onOpenFolder: noop,
     onRefreshWorktrees: noop,
     onCreateWorktree: async () => ({ error: "unused" }),
     ...props,
@@ -45,8 +45,7 @@ function render(props = {}) {
 test("inline: the project's name and the branch as text, no path and no notes", () => {
   const html = render({ layout: "inline", homeDir: "/home/me" });
   assert.match(html, /^<div class="project-picker is-inline" role="group" aria-label="Project and worktree">/);
-  // A folder icon, the name, a chevron; the whole path only as the tooltip
-  // (the menu's rows show it on a desktop).
+  // A folder icon, the name, a chevron; the whole path only as the tooltip.
   assert.match(html, /<button type="button" class="project-picker-button is-project" title="\/home\/me\/work\/app" aria-haspopup="menu" aria-expanded="false"><svg width="12" height="12"[^>]*class="project-picker-icon"[\s\S]*?<\/svg><span class="project-picker-name"><span class="project-picker-leaf">app<\/span><\/span><svg width="9" height="9"[^>]*class="project-picker-chevron sidebar-icon-down"[\s\S]*?<\/svg><\/button>/);
   assert.doesNotMatch(html, /~\/work\/app<|project-picker-label/);
   // The branch, cut at its left, and the chevron: neither "main" nor the count.
@@ -60,8 +59,10 @@ test("inline: the project's name and the branch as text, no path and no notes", 
   assert.match(render({ layout: "inline", context: twins }), /<span class="project-picker-name"><span class="project-picker-parent">work<\/span>\/<span class="project-picker-leaf">app<\/span><\/span>/);
   // The files tab's own: activity elsewhere and the hint for a missing worktree list.
   assert.doesNotMatch(render({ layout: "inline", projectActivity: new Map([["lib-key", { running: 1, unread: 0 }]]) }), /project-picker-activity/);
-  // The files' boxes keep their paths and notes.
-  assert.doesNotMatch(render({ homeDir: "/home/me" }) + render({ layout: "row" }), /project-picker-name|<svg width="12"/);
+  // The files' boxes show the name, not the path, as the inline's.
+  const filesBoxes = render({ homeDir: "/home/me" }) + render({ layout: "row", homeDir: "/home/me" });
+  assert.match(filesBoxes, /<span class="project-picker-name"><span class="project-picker-leaf">app<\/span><\/span>/);
+  assert.doesNotMatch(filesBoxes, /~\/work|<svg width="12"/);
 });
 
 test("row: the files' boxes below the sessions, side by side, with everything the stacked ones have", () => {
@@ -90,11 +91,11 @@ test("row: the files' boxes below the sessions, side by side, with everything th
   assert.doesNotMatch(render({ layout: "inline", context: mainContext }), /project-picker-note/);
 });
 
-test("stacked: main's two boxes, the project's whole path and the worktree's branch with its notes", () => {
+test("stacked: main's two boxes, the project's name and the worktree's branch with its notes", () => {
   const html = render({ homeDir: "/home/me" });
   assert.match(html, /^<div class="project-picker is-stacked" role="group" aria-label="Project and worktree">/);
-  // The project box is its path, cut at its left: no folder icon, no name, no chevron.
-  assert.match(html, /<button type="button" class="project-picker-button is-project" title="\/home\/me\/work\/app" aria-haspopup="menu" aria-expanded="false"><span class="project-picker-path"><span>~\/work\/app<\/span><\/span><\/button>/);
+  // The project box is its name, as the inline's: no folder icon, no chevron.
+  assert.match(html, /<button type="button" class="project-picker-button is-project" title="\/home\/me\/work\/app" aria-haspopup="menu" aria-expanded="false"><span class="project-picker-name"><span class="project-picker-leaf">app<\/span><\/span><\/button>/);
   assert.doesNotMatch(html, /project-picker-divider|is-name/);
   // A linked checkout: its branch icon in the accent, the branch, how many checkouts there are.
   assert.match(html, /<svg width="11" height="11"[^>]*class="project-picker-icon is-linked"[\s\S]*?<\/svg><span class="project-picker-path"><span>feature\/x<\/span><\/span><span class="project-picker-note">2<\/span><svg width="9" height="9"[^>]*class="project-picker-chevron sidebar-icon-down"/);
@@ -105,8 +106,8 @@ test("stacked: main's two boxes, the project's whole path and the worktree's bra
   // A checkout without a branch shows its path.
   const detached = render({ homeDir: "/home/me", context: { ...context, worktrees: [context.worktrees[0], { ...context.worktrees[1], branch: null }] } });
   assert.match(detached, /<span class="project-picker-path"><span>~\/work\/app-worktrees\/feature<\/span><\/span>/);
-  // Without the home folder the path shows as it is.
-  assert.match(render(), /<span class="project-picker-path"><span>\/home\/me\/work\/app<\/span><\/span>/);
+  // Without the home folder the name shows as it does with one.
+  assert.match(render(), /<span class="project-picker-name"><span class="project-picker-leaf">app<\/span><\/span>/);
   assert.doesNotMatch(html, /style=/, "no inline styles");
 });
 
@@ -117,10 +118,42 @@ test("a project the user named shows that name in its box, the path as the toolt
     assert.match(html, /<button type="button" class="project-picker-button is-project" title="\/home\/me\/work\/app" aria-haspopup="menu" aria-expanded="false"><span class="project-picker-label is-alias">Thermal &lt;b&gt;Models&lt;\/b&gt;<\/span><\/button>/);
     assert.doesNotMatch(html, /~\/work\/app<\/span>/);
   }
-  // Inline every project shows a name: this one its own.
+  // Inline: the named project shows its own name too, as a label.
   const inline = render({ layout: "inline", homeDir: "/home/me", context: named });
-  assert.match(inline, /title="\/home\/me\/work\/app"[^>]*><svg[^>]*>[\s\S]*?<\/svg><span class="project-picker-name"><span class="project-picker-leaf">Thermal &lt;b&gt;Models&lt;\/b&gt;<\/span><\/span>/);
-  assert.doesNotMatch(inline, /is-alias|~\/work\/app<\/span>/);
+  assert.match(inline, /title="\/home\/me\/work\/app"[^>]*><svg[^>]*>[\s\S]*?<\/svg><span class="project-picker-label is-alias">Thermal &lt;b&gt;Models&lt;\/b&gt;<\/span>/);
+  assert.doesNotMatch(inline, /~\/work\/app<\/span>/);
+});
+
+test("the in-use workspace project says root in simple mode, the folder's name in full mode", () => {
+  const workspace = { key: "/home/me/files/工作区", root: "/home/me/files/工作区" };
+  const inWorkspace = {
+    ...context,
+    project: workspace,
+    worktrees: null,
+    currentWorktreePath: null,
+    projects: [workspace, { key: "/home/me/files/工作区/beta", root: "/home/me/files/工作区/beta" }],
+  };
+  // Simple (the default profile): the box says root, the path stays the tooltip.
+  const simple = render({ context: inWorkspace, defaultDirectoryPath: "/home/me/files/工作区" });
+  assert.match(simple, /<button type="button" class="project-picker-button is-project" title="\/home\/me\/files\/工作区" aria-haspopup="menu" aria-expanded="false"><span class="project-picker-name"><span class="project-picker-leaf">Root folder<\/span><\/span><\/button>/);
+  // The bar's box too.
+  const inline = render({ layout: "inline", homeDir: "/home/me", context: inWorkspace, defaultDirectoryPath: "/home/me/files/工作区" });
+  assert.match(inline, /<span class="project-picker-leaf">Root folder<\/span>/);
+  // Full mode keeps the folder's own name.
+  const full = renderToStaticMarkup(h(UiProfileContext.Provider, { value: "full" },
+    h(I18nProvider, null, h(ProjectWorktreePicker, {
+      layout: "stacked",
+      context: inWorkspace,
+      mobile: false,
+      label: "Project and worktree",
+      defaultDirectoryPath: "/home/me/files/工作区",
+      newWorktreeTitle: "Create a worktree checkout for a branch",
+      onPick: noop,
+      onUseDefaultDirectory: noop,
+      onRefreshWorktrees: noop,
+      onCreateWorktree: async () => ({ error: "unused" }),
+    }))));
+  assert.match(full, /<span class="project-picker-leaf">工作区<\/span>/);
 });
 
 test("stacked: activity elsewhere shows a dot; the project in use does not count", () => {
@@ -156,6 +189,17 @@ test("stacked: no project yet, and no worktree list", () => {
 
 test("only the files tab removes worktrees, never the main one", () => {
   assert.match(source, /secondary: onRemoveWorktree && !worktree\.isMain \? \{/);
+});
+
+test("the workspace item says root in simple mode, names its path, and hides behind its project row", () => {
+  // Simple mode's tree starts inside the workspace (its name shows nowhere),
+  // so the item is the root; full mode names it by folder name, like its tree row.
+  assert.match(source, /label: profile === "simple" \? t\("sidebar\.rootDirectory"\) : DEFAULT_CWD_NAME/);
+  // Its tooltip is the path, as the project rows' tooltips are.
+  assert.match(source, /title: defaultDirectoryPath/);
+  // Once a session sits in the workspace, its project row reaches the same
+  // folder and the item stays out instead of naming it twice.
+  assert.match(source, /item\.type === "item" && item\.title === defaultDirectoryPath/);
 });
 
 test("client code stays parseable by Safari 16.2 and its CSS flat", () => {

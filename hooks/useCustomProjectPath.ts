@@ -2,16 +2,16 @@ import { useCallback, useRef, useState } from "react";
 import { errorMessage } from "@/lib/errors";
 import type { NewSessionTarget } from "@/lib/new-session-context";
 
-// The sidebar's folder picker ("Custom path…", "Open another project…") and
-// "Use default directory": a folder goes through /api/cwd/validate, which
-// answers its project identity and adds it to the file allow-list. For the
-// files tab the validated folder becomes the sidebar's cwd; for the bar above
-// a fresh composer it goes to the bar's callback, which decides whether the
-// composer moves there. Also the project identity the sidebar learned last
-// (a validated folder, a pick that named its project), which projectForCwd()
-// prefers for that cwd.
+// The workspace (~/files/工作区, the project menu's last item) and the folder
+// picker the app asks for when a composer's folder is gone: a folder goes
+// through /api/cwd/validate, which answers its project identity and adds it
+// to the file allow-list. For the files tab the validated folder becomes the
+// sidebar's cwd; for the bar above a fresh composer it goes to the bar's
+// callback, which decides whether the composer moves there. Also the project
+// identity the sidebar learned last (a validated folder, a pick that named its
+// project), which projectForCwd() prefers for that cwd.
 
-/** Who opened the folder picker: the files' project menu, or the composer's bar. */
+/** Who asked for a folder: the files tab (the workspace), or the composer's bar (a gone folder). */
 export type CustomPathPurpose = "files" | "new-session";
 
 /** A folder whose project identity the sidebar was told (validated, or picked with its project). */
@@ -49,15 +49,15 @@ interface CustomProjectPathOptions {
 }
 
 export function useCustomProjectPath({ onSelectCwd, focusAfterCommit }: CustomProjectPathOptions) {
-  // Open for the files tab's project list, or for the composer's bar ("new-session").
+  // Open for the composer's gone folder ("new-session").
   const [open, setOpen] = useState<false | CustomPathPurpose>(false);
   // The last folder the user validated (this browser), the picker's starting path.
   const [value, setValue] = useState(loadLastCustomCwd);
   const [error, setError] = useState<string | null>(null);
   const [validating, setValidating] = useState(false);
   const [validatedProject, setValidatedProject] = useState<ValidatedProject | null>(null);
-  // The composer's "Open another project…": where the validated folder goes,
-  // and the control focus returns to when the composer does not move.
+  // The composer's bar: where the validated folder goes, and the control
+  // focus returns to when the composer does not move.
   const folderPickRef = useRef<((target: NewSessionTarget) => void) | null>(null);
   const folderReturnFocusRef = useRef<HTMLElement | null>(null);
 
@@ -114,15 +114,10 @@ export function useCustomProjectPath({ onSelectCwd, focusAfterCommit }: CustomPr
     }
   }, [open, value, validating, focusAfterCommit, onSelectCwd]);
 
-  /** The files' "Custom path…" / "Open another project…". */
-  const openForFiles = useCallback(() => {
-    setOpen("files");
-    setError(null);
-  }, []);
-
   /**
-   * The composer bar's "Open another project…": the validated folder goes to
-   * `onPicked`; focus goes back to `returnFocusTo` when the composer does not move.
+   * The composer's gone folder ("the folder is gone, pick where it went"): the
+   * validated folder goes to `onPicked`; focus goes back to `returnFocusTo`
+   * when the composer does not move.
    */
   const openForNewSession = useCallback((onPicked: (target: NewSessionTarget) => void, returnFocusTo: HTMLElement | null) => {
     folderPickRef.current = onPicked;
@@ -131,7 +126,7 @@ export function useCustomProjectPath({ onSelectCwd, focusAfterCommit }: CustomPr
     setOpen("new-session");
   }, []);
 
-  /** "Use default directory": today's ~/pi-cwd folder, validated as a picked one. */
+  /** The workspace (~/files/工作区), validated as a picked one. */
   const openDefaultDirectory = useCallback(async (purpose: CustomPathPurpose = "files") => {
     try {
       const res = await fetch("/api/default-cwd", { method: "POST" });
@@ -148,7 +143,7 @@ export function useCustomProjectPath({ onSelectCwd, focusAfterCommit }: CustomPr
   const openDefaultDirectoryRef = useRef(openDefaultDirectory);
   openDefaultDirectoryRef.current = openDefaultDirectory;
 
-  /** The composer bar's "Use default directory": the validated folder goes to `onPicked`. */
+  /** The composer bar's workspace: the validated folder goes to `onPicked`. */
   const openDefaultDirectoryForNewSession = useCallback((onPicked: (target: NewSessionTarget) => void) => {
     folderPickRef.current = onPicked;
     folderReturnFocusRef.current = null;
@@ -157,8 +152,8 @@ export function useCustomProjectPath({ onSelectCwd, focusAfterCommit }: CustomPr
 
   /** The picker's Cancel. */
   const cancel = useCallback(() => {
-    // The composer's "Open another project…" puts focus back on its
-    // control: the picker took it and leaves nothing behind.
+    // The composer's gone-folder picker puts focus back on its control: the
+    // picker took it and leaves nothing behind.
     const opener = open === "new-session" ? folderReturnFocusRef.current : null;
     folderPickRef.current = null;
     folderReturnFocusRef.current = null;
@@ -183,7 +178,6 @@ export function useCustomProjectPath({ onSelectCwd, focusAfterCommit }: CustomPr
     validating,
     validatedProject,
     commit,
-    openForFiles,
     openForNewSession,
     openDefaultDirectory,
     openDefaultDirectoryForNewSession,

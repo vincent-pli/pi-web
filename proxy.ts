@@ -103,7 +103,9 @@ function routeRequest(request: NextRequest): NextResponse {
       status: 401,
       headers: {
         "Cache-Control": "no-store",
-        "WWW-Authenticate": 'Basic realm="Pi Web", charset="UTF-8"',
+        // The realm rides an HTTP header, which only carries Latin-1 — the
+        // English name is the only one it can hold.
+        "WWW-Authenticate": 'Basic realm="AI Workbench", charset="UTF-8"',
       },
     });
   }

@@ -22,8 +22,50 @@ export async function moveFileEntry(source: string, destination: string, name: s
   return (await post(source, "move", { destination, name })).path ?? "";
 }
 
-export async function deleteFileEntry(source: string): Promise<void> {
-  await post(source, "delete", {});
+/**
+ * The first delete step's answer for a folder that holds sessions: the folder
+ * is gone for nothing, and `sessions` counts the sessions whose cwd lies
+ * under it. Deleting it for real takes `confirmSessions: true`.
+ */
+export class FolderHasSessionsError extends Error {
+  constructor(readonly sessions: number) {
+    super(`This folder holds ${sessions} session(s)`);
+  }
+}
+
+/**
+ * The first delete step's answer for a registered project no session lives in
+ * (a worktree checkout, a folder the picker validated): the folder is gone for
+ * nothing. Deleting it for real takes `confirmProject: true`.
+ */
+export class FolderHasProjectError extends Error {
+  constructor() {
+    super("This folder is a registered project");
+  }
+}
+
+/**
+ * @returns the session ids a confirmed folder delete cascaded over, so the
+ * page reconciles each one like a row delete (list, tabs, the active session).
+ */
+export async function deleteFileEntry(source: string, options: { confirmSessions?: boolean; confirmProject?: boolean } = {}): Promise<{ deletedSessions: string[] }> {
+  const res = await fetch(`/api/files/${encodeFilePathForApi(source)}?type=delete`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      ...(options.confirmSessions ? { confirmSessions: true } : {}),
+      ...(options.confirmProject ? { confirmProject: true } : {}),
+    }),
+  });
+  const data = await res.json().catch(() => ({})) as { error?: string; sessions?: number; project?: number; deletedSessions?: string[] };
+  if (res.status === 409 && typeof data.sessions === "number") {
+    throw new FolderHasSessionsError(data.sessions);
+  }
+  if (res.status === 409 && data.project === 1) {
+    throw new FolderHasProjectError();
+  }
+  if (!res.ok) throw new Error(data.error ?? `Request failed (HTTP ${res.status})`);
+  return { deletedSessions: Array.isArray(data.deletedSessions) ? data.deletedSessions : [] };
 }
 
 /**

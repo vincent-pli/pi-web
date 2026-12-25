@@ -16,7 +16,7 @@ const {
   scrambleFrame,
   scrambleFrameCount,
 } = await jiti.import("./PiWebTitle.tsx");
-const { SIDEBAR_MIN_WIDTH } = await jiti.import("@/lib/panel-layout.ts");
+const { SIDEBAR_DEFAULT_WIDTH } = await jiti.import("@/lib/panel-layout.ts");
 const { getLocalePlugin } = await jiti.import("@/lib/i18n/registry.ts");
 
 const css = await readFile(new URL("../app/sidebar.css", import.meta.url), "utf8");
@@ -38,12 +38,12 @@ function sequence(...values) {
 test("the versions read as the old brand showed them: pi-web's, a p, pi's", () => {
   assert.equal(brandVersionText("0.11.0", "1.1.0"), "0.11.0p1.1.0");
   assert.equal(brandVersionText(undefined, undefined), "0.0.0p0.0.0");
-  assert.equal(BRAND_TEXT, "Pi Web");
+  assert.equal(BRAND_TEXT, "AI 工作台");
   assert.equal(VERSION_SHOWN_MS, 3000);
 });
 
 test("the scramble keeps the length and the spaces and settles left to right", () => {
-  const target = "Pi Web";
+  const target = "AI 工作台";
   const total = scrambleFrameCount(target);
   assert.equal(total, 24);
   // The first frame: nothing settled but the space, every character from the set.
@@ -56,7 +56,7 @@ test("the scramble keeps the length and the spaces and settles left to right", (
   const pick = (value) => SCRAMBLE_CHARS[Math.floor(value * SCRAMBLE_CHARS.length)];
   assert.equal(first, `${pick(0)}${pick(0.5)} ${pick(0.99)}${pick(0)}${pick(0.5)}`);
   // Halfway, the first half is final.
-  assert.equal(scrambleFrame(target, total / 2, () => 0).slice(0, 3), "Pi ");
+  assert.equal(scrambleFrame(target, total / 2, () => 0).slice(0, 3), "AI ");
   assert.equal(scrambleFrame(target, total / 2, () => 0).slice(3), "AAA");
   // From the last frame on, the text itself; every frame before has its length.
   assert.equal(scrambleFrame(target, total), target);
@@ -66,16 +66,17 @@ test("the scramble keeps the length and the spaces and settles left to right", (
   assert.equal(scrambleFrameCount(versions), versions.length * 4);
 });
 
-test("the brand is a button named for what its click shows, with the brand's text", () => {
+test("the brand is a button named for what its click shows, mark and text", () => {
   const html = renderToStaticMarkup(React.createElement(I18nProvider, null, React.createElement(PiWebTitle)));
   const app = process.env.NEXT_PUBLIC_APP_VERSION ?? "0.0.0";
   const pi = process.env.NEXT_PUBLIC_PI_VERSION ?? "0.0.0";
-  assert.equal(html, `<button type="button" class="sidebar-brand" aria-label="Pi Web, versions: web ${app}, pi ${pi}">Pi Web</button>`);
+  assert.equal(html, `<button type="button" class="sidebar-brand" aria-label="AI Workbench, versions: web ${app}, pi ${pi}"><svg class="sidebar-brand-logo" viewBox="0 0 64 64" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M59 32 45.5 55.4 18.5 55.4 5 32 18.5 8.6 45.5 8.6Z M37 13 24 35h7l-3 16 13-22h-7Z"></path></svg><span>AI 工作台</span></button>`);
   assert.doesNotMatch(html, /style=/, "no inline styles: its look is app/sidebar.css's");
   // In every language, with the visible name in it.
   for (const locale of ["en", "zh-CN", "zh-TW"]) {
     const label = getLocalePlugin(locale).messages["sidebar.brandLabel"];
-    assert.ok(label?.startsWith("Pi Web"), `${locale}: ${label}`);
+    const prefix = locale === "en" ? "AI Workbench" : "AI 工作台";
+    assert.ok(label?.startsWith(prefix), `${locale}: ${label}`);
     assert.match(label, /\{app\}[\s\S]*\{pi\}/);
   }
 });
@@ -93,12 +94,18 @@ test("the brand's text sits in the chevron column and is never cut", async () =>
   // VERSIONS_FIT_WIDTH: narrower, they push Sort by date past the edge for
   // the 3 s they show.
   assert.match(brand, /(?:^|\s)font-family: var\(--font-mono\);/);
-  assert.match(brand, /(?:^|\s)font-size: 15px;/);
-  assert.match(css, /\.sidebar-header\[data-fit="2"\] \.sidebar-brand \{\s*font-size: 11px;\s*\}/);
+  assert.match(brand, /(?:^|\s)font-size: calc\(15px \+ var\(--chat-font-size-offset, 0px\)\);/);
+  assert.match(css, /\.sidebar-header\[data-fit="2"\] \.sidebar-brand \{\s*font-size: calc\(11px \+ var\(--chat-font-size-offset, 0px\)\);\s*\}/);
+  // The mark: 14px plus its 5px gap, and gone in the narrowest fit, so the
+  // row's narrowest state is text-only, as before the mark.
+  const logo = rule(".sidebar-brand-logo");
+  const [logoWidth, logoGap] = logo.match(/(?:^|\s)width: (\d+)px;/).slice(1).map(Number).concat(brand.match(/(?:^|\s)gap: (\d+)px;/).slice(1).map(Number));
+  assert.equal(logoWidth, 14);
+  assert.match(css, /\.sidebar-header\[data-fit="2"\] \.sidebar-brand-logo \{\s*display: none;\s*\}/);
   const cells = 3 * 36;
   const VERSIONS_FIT_WIDTH = 217;
   const box = (text, fontSize) => marginLeft + 2 * paddingLeft + text.length * 0.6 * fontSize;
-  assert.ok(box(BRAND_TEXT, 15) <= SIDEBAR_MIN_WIDTH - 1 - cells, "the brand at 15px");
+  assert.ok(box(BRAND_TEXT, 15) + logoWidth + logoGap <= SIDEBAR_DEFAULT_WIDTH - 1 - cells, "the brand at 15px, mark and all");
   const piPackage = JSON.parse(await readFile(new URL("../node_modules/@earendil-works/pi-coding-agent/package.json", import.meta.url), "utf8"));
   // Today's versions, with room for a longer one.
   const versions = brandVersionText(packageJson.version, piPackage.version);

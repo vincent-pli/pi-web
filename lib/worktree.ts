@@ -4,6 +4,7 @@ import { access, lstat } from "fs/promises";
 import { basename, dirname, join, normalize, resolve } from "path";
 import { promisify } from "util";
 import { allowFileRoot } from "./allowed-roots";
+import { isUnderDefaultCwdRoot } from "./default-cwd";
 import { projectGitEnvironment } from "./git-environment";
 import { samePath, toNativePath } from "./paths";
 import { errorMessage } from "./errors";
@@ -481,7 +482,9 @@ export async function addWorktree(cwd: string, branch: string): Promise<{ path: 
     throw new Error(extractGitError(error));
   }
 
-  allowFileRoot(worktreePath);
+  // A worktree under the work directory is already browsable through the
+  // permanent root and needs no grant.
+  if (!isUnderDefaultCwdRoot(worktreePath)) allowFileRoot(worktreePath);
   invalidateProjectCache();
   return { path: worktreePath, branch: trimmed };
 }

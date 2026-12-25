@@ -127,7 +127,6 @@ export async function checkProjectNavigation({ browser, base, artifacts, fixture
         await input.fill("Keep this source-tab draft");
         await showSessions();
         const sourceUrl = page.url();
-        const sourceCwd = await page.locator(".sidebar-new-button").getAttribute("title");
         let fileFrame;
         let fileInstance;
         if (!mobile) {
@@ -154,7 +153,6 @@ export async function checkProjectNavigation({ browser, base, artifacts, fixture
           assert.equal(page.url(), sourceUrl);
           assert.equal(await selected(page).getAttribute("href"), `?session=${fixture.id}`);
           assert.equal(await input.inputValue(), "Keep this source-tab draft");
-          assert.equal(await page.locator(".sidebar-new-button").getAttribute("title"), sourceCwd);
           assert.equal(await group(key).locator(".session-tree-group-toggle").getAttribute("aria-expanded"), expanded);
           if (!mobile) {
             assert.equal(await page.locator("#file-panel").isVisible(), true);

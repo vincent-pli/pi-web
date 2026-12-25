@@ -125,8 +125,6 @@ export interface GroupMenuInput {
   archivedCount: number;
   /** Its families "Delete all sessions…" would delete. */
   deletableCount: number;
-  /** The OS file manager item's label; null where the server cannot open one for this browser. */
-  fileManagerLabel: string | null;
 }
 
 /** What a group menu's items do, each for the menu's project. */
@@ -136,7 +134,6 @@ export interface GroupMenuActions {
   resetName(): void;
   openInFiles(): void;
   openInNewTab(): void;
-  openInFileManager(): void;
   move(anchorKey: string, position: ProjectMovePosition): void;
   /** Every group at once, open where `expanded` says so. */
   setAllExpanded(expanded: (project: SidebarProject) => boolean): void;
@@ -154,7 +151,7 @@ export interface GroupMenuActions {
  * its sessions (Delete all last, in red).
  */
 export function groupMenuItems(input: GroupMenuInput, actions: GroupMenuActions, t: Translate): SidebarMenuEntry[] {
-  const { project, projects, groupExpansion, olderCount, allCount, archivedCount, deletableCount, fileManagerLabel } = input;
+  const { project, projects, groupExpansion, olderCount, allCount, archivedCount, deletableCount } = input;
   const up = adjacentProjectMove(projects, project.key, "up");
   const down = adjacentProjectMove(projects, project.key, "down");
   const nameItems = projectNameMenuEntries(project).map((id): SidebarMenuEntry => (id === "rename-project" ? {
@@ -194,13 +191,6 @@ export function groupMenuItems(input: GroupMenuInput, actions: GroupMenuActions,
       shortcut: "T",
       onSelect: () => actions.openInNewTab(),
     },
-    ...(fileManagerLabel === null ? [] : [{
-      type: "item" as const,
-      id: "open-in-file-manager",
-      label: fileManagerLabel,
-      icon: "folder-open" as const,
-      onSelect: () => actions.openInFileManager(),
-    }]),
     { type: "separator", id: "separator-layout" },
     {
       type: "item",
@@ -374,14 +364,6 @@ export function archiveMenuItems(
         actions.askDelete("all");
       },
     },
-  ];
-}
-
-/** The files' Upload key: files, or a folder with its subfolders. */
-export function uploadMenuItems(pick: (kind: "files" | "folder") => void, t: Translate): SidebarMenuEntry[] {
-  return [
-    { type: "item", id: "upload-files", label: t("sidebar.uploadFiles"), icon: "file", onSelect: () => pick("files") },
-    { type: "item", id: "upload-folder", label: t("sidebar.uploadFolder"), icon: "folder", onSelect: () => pick("folder") },
   ];
 }
 

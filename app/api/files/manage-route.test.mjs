@@ -84,11 +84,14 @@ test("refuses writes outside the roots and on the project folder", async () => {
   assert.equal((await call(outside, "mkdir", { name: "x" })).status, 403);
   assert.ok(fs.existsSync(path.join(root, "b.txt")));
 
-  // A project folder nested in another (a worktree) is the sidebar's.
+  // A project folder nested in another (a worktree) is the sidebar's: deleting
+  // it is a two-step project confirmation, not an ordinary folder delete.
   fs.mkdirSync(path.join(root, "wt"));
   fs.writeFileSync(path.join(root, "wt", "keep.txt"), "keep");
   globalThis.__piAllowedRootsCache.roots.add(path.join(root, "wt"));
-  assert.equal((await call(path.join(root, "wt"), "delete")).status, 403);
+  const firstDelete = await call(path.join(root, "wt"), "delete");
+  assert.equal(firstDelete.status, 409);
+  assert.equal(firstDelete.data.project, 1);
   if (process.platform === "win32") {
     // NTFS `::$INDEX_ALLOCATION` resolves to the folder while keeping the suffix.
     assert.equal((await call(path.join(root, "wt::$INDEX_ALLOCATION"), "delete")).status, 403);
@@ -150,4 +153,70 @@ test("a move onto a hard link of the same file is refused, not a silent no-op", 
   const { status } = await call(path.join(root, "b.txt"), "move", { destination: root, name: "y.txt" });
   assert.equal(status, 409);
   assert.ok(fs.existsSync(path.join(root, "b.txt")));
+});
+
+// A session JSONL whose recorded cwd is `cwd`, under the test agent dir.
+function writeSession(id, cwd) {
+  const dir = path.join(process.env.PI_CODING_AGENT_DIR, "sessions", "manage-route-test");
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, `${id}.jsonl`);
+  fs.writeFileSync(file, `${JSON.stringify({ type: "session", id, cwd, timestamp: new Date().toISOString() })}\n`);
+  return file;
+}
+
+test("deleting a folder that holds a session is a two-step cascade", async () => {
+  const root = fixture("src");
+  const sessionFile = writeSession("manage-cascade-1", path.join(root, "src"));
+  try {
+    const first = await call(path.join(root, "src"), "delete");
+    assert.equal(first.status, 409);
+    assert.equal(first.data.sessions, 1);
+    assert.ok(fs.existsSync(path.join(root, "src")), "the first step deletes nothing");
+
+    const confirmed = await call(path.join(root, "src"), "delete", { confirmSessions: true });
+    assert.equal(confirmed.status, 200);
+    assert.ok(confirmed.data.deletedSessions?.includes("manage-cascade-1"), "the answer names the cascaded session");
+    assert.equal(fs.existsSync(path.join(root, "src")), false);
+    assert.equal(fs.existsSync(sessionFile), false, "the session goes with the folder");
+  } finally {
+    fs.rmSync(sessionFile, { force: true });
+  }
+});
+
+test("the cascade reaches sessions in subfolders, recursively", async () => {
+  const root = fixture("src", "src/inner");
+  fs.mkdirSync(path.join(root, "src", "inner"));
+  const sessionFile = writeSession("manage-cascade-2", path.join(root, "src", "inner"));
+  try {
+    const first = await call(path.join(root, "src"), "delete");
+    assert.equal(first.status, 409);
+    assert.equal(first.data.sessions, 1);
+    const confirmed = await call(path.join(root, "src"), "delete", { confirmSessions: true });
+    assert.equal(confirmed.status, 200);
+    assert.ok(confirmed.data.deletedSessions?.includes("manage-cascade-2"), "the answer names the cascaded session");
+    assert.equal(fs.existsSync(sessionFile), false);
+  } finally {
+    fs.rmSync(sessionFile, { force: true });
+  }
+});
+
+test("a registered project no session lives in is a two-step confirmation", async () => {
+  const root = fixture("wt");
+  fs.mkdirSync(path.join(root, "wt"));
+  const sessionFile = writeSession("manage-cascade-3", root);
+  try {
+    const first = await call(path.join(root, "wt"), "delete");
+    assert.equal(first.status, 409);
+    assert.equal(first.data.project, 1);
+    assert.ok(fs.existsSync(path.join(root, "wt")), "the first step deletes nothing");
+    assert.ok(fs.existsSync(sessionFile), "a session outside the folder stays");
+
+    const confirmed = await call(path.join(root, "wt"), "delete", { confirmProject: true });
+    assert.equal(confirmed.status, 200);
+    assert.equal(confirmed.data.deletedSessions, undefined, "no session went, so none is named");
+    assert.equal(fs.existsSync(path.join(root, "wt")), false);
+    assert.ok(fs.existsSync(sessionFile));
+  } finally {
+    fs.rmSync(sessionFile, { force: true });
+  }
 });

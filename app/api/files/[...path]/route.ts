@@ -30,6 +30,7 @@ import {
   validateUploadPaths,
 } from "@/lib/file-upload";
 import { parseFormDataWithinLimit, readBodyWithinLimit, RequestBodyTooLargeError } from "@/lib/bounded-form-data";
+import { defaultCwdPath, defaultCwdRoot, ensureDefaultCwd, ensureDefaultCwdRoot } from "@/lib/default-cwd";
 import { filePathFromApiSegments, samePath } from "@/lib/paths";
 import { hasParentDirectorySegment } from "@/lib/path-security";
 import { readTextPreviewChunk } from "@/lib/text-preview";
@@ -117,7 +118,7 @@ async function manageEntry(request: NextRequest, segments: string[], type: strin
   if (!hasJsonContentType(request)) {
     return NextResponse.json({ error: "Content-Type must be application/json" }, { status: 415 });
   }
-  const body = await request.json().catch(() => null) as { name?: unknown; destination?: unknown } | null;
+  const body = await request.json().catch(() => null) as { name?: unknown; destination?: unknown; confirmSessions?: unknown; confirmProject?: unknown } | null;
   const target = filePathFromApiSegments(segments);
   const roots = await getAllowedFileRoots();
   try {
@@ -130,11 +131,14 @@ async function manageEntry(request: NextRequest, segments: string[], type: strin
       }
       return NextResponse.json({ path: await moveEntry(target, body.destination, body.name, roots) });
     }
-    await deleteEntry(target, roots);
-    return NextResponse.json({ ok: true });
+    const deletedSessions = await deleteEntry(target, roots, {
+      confirmSessions: body?.confirmSessions === true,
+      confirmProject: body?.confirmProject === true,
+    });
+    return NextResponse.json({ ok: true, ...(deletedSessions.length > 0 ? { deletedSessions } : {}) });
   } catch (error) {
     if (error instanceof FileManageError) {
-      return NextResponse.json({ error: error.message }, { status: error.status });
+      return NextResponse.json({ error: error.message, ...(error.data ?? {}) }, { status: error.status });
     }
     return NextResponse.json({ error: errorMessage(error) }, { status: 500 });
   }
@@ -429,7 +433,19 @@ export async function GET(
     try {
       stat = fs.statSync(filePath);
     } catch {
-      if (type !== "watch") {
+      // The work directory and the workspace (the simple-mode panel's root)
+      // are the files panel's first-run roots: each lists as empty before the
+      // first session (or folder) creates it. Listing one makes only that one,
+      // so a fresh work directory still reads empty until a session or the
+      // workspace's own listing puts something in it.
+      if (type === "list" && samePath(filePath, defaultCwdRoot())) {
+        ensureDefaultCwdRoot();
+        try { stat = fs.statSync(filePath); } catch { stat = undefined; }
+      } else if (type === "list" && samePath(filePath, defaultCwdPath())) {
+        ensureDefaultCwd();
+        try { stat = fs.statSync(filePath); } catch { stat = undefined; }
+      }
+      if (!stat && type !== "watch") {
         return NextResponse.json({ error: "Not found" }, { status: 404 });
       }
     }

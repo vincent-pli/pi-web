@@ -22,7 +22,7 @@ The equivalent Podman command is `podman compose up --build -d` when the Compose
 | Container path | Compose example | Why it is used |
 | --- | --- | --- |
 | `/home/node/.pi/agent` | Named volume `pi-agent-data` | **The primary persistent data mount.** This is Pi's default agent directory because the image sets `HOME=/home/node`. It holds sessions/transcripts, model and provider configuration/credentials, extensions and packages, MCP settings/auth, and Pi Web's own agent-scoped state. It must be writable. |
-| `/home/node/pi-cwd` | Named volume `pi-cwd-data` | Persists the default new-session directories (`~/pi-cwd/YYYYMMDD`) and files created there. |
+| `/home/node/files` | Named volume `pi-cwd-data` | The user's work directory: the workspace the new sessions start in (`~/files/工作区`) and the files in them, browsable and manageable in full from the files panel. |
 | `/workspace` | Bind mount from `WORKSPACE_DIR` | Project files the agent should browse, edit, and run commands in. It must be writable for normal coding use. |
 
 The named agent volume is initialized automatically and persists across container recreation. To use an existing host Pi agent directory instead, replace the `pi-agent-data` entry with a bind mount, for example:
@@ -40,7 +40,7 @@ Other useful optional mounts, depending on your setup:
 - A host project folder to the same absolute path inside the container.
 - Additional project directories to their corresponding container paths if sessions/worktrees use them.
 
-Project-local configuration such as `.pi/` and `.agents/` is already included when its project directory is bind-mounted. If you use the default new-session folder (`/home/node/pi-cwd/YYYYMMDD`), mount a separate persistent volume there too, or select a mounted workspace as the session cwd.
+Project-local configuration such as `.pi/` and `.agents/` is already included when its project directory is bind-mounted. If you use the default workspace (`/home/node/files/工作区`), mount a separate persistent volume there too, or select a mounted workspace as the session cwd.
 
 ### Reopening existing sessions
 

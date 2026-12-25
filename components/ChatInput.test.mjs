@@ -23,6 +23,22 @@ const { ModelSelector, chooseModelOption } = await jiti.import("./ModelSelector.
 // as a second copy, and ChatInput would never see the drafts set here (#1211).
 const { clearDraft, getDraft, mergeRestoredSubmissionDraft, mergeRestoredSubmissionText, rekeyDraft, setDraft } = await jiti.import("@/lib/draft-store");
 const { I18nProvider } = await jiti.import("@/hooks/useI18n");
+const { UiProfileContext } = await jiti.import("@/lib/ui-profile");
+
+/**
+ * Render the composer in full mode. The default (no provider) is simple mode,
+ * where the model picker and tool preset are hidden, so tests of those controls
+ * opt into the profile the app reads from ?ui= / the operator's memory.
+ */
+function renderChatInputFull(props) {
+  return renderToStaticMarkup(
+    React.createElement(
+      I18nProvider,
+      null,
+      React.createElement(UiProfileContext.Provider, { value: "full" }, React.createElement(ChatInput, props)),
+    ),
+  );
+}
 
 /** Sets globals for one test; the returned function puts back what was there, or removes them. */
 function replaceGlobals(values) {
@@ -491,6 +507,47 @@ test("renders enabledModels scope warnings", () => {
 });
 
 test("keeps the model selector visible when a model error leaves no options", () => {
+  const html = renderChatInputFull({
+    onSend() {},
+    onAbort() {},
+    onModelChange() {},
+    isStreaming: false,
+    modelError: "Invalid models.json schema",
+    modelList: [],
+    modelNames: {},
+  });
+
+  assert.match(html, />No models</);
+  assert.match(html, /title="No available models"/);
+});
+
+test("renders the read-only tool preset as the active selection", () => {
+  const html = renderChatInputFull({
+    onSend() {},
+    onAbort() {},
+    onToolPresetChange() {},
+    isStreaming: false,
+    toolPreset: "read-only",
+  });
+
+  assert.match(html, /title="Change tool preset: read-only"/);
+  assert.match(html, />read-only<\/span>/);
+});
+
+test("renders the empty tool preset as Chat only", () => {
+  const html = renderChatInputFull({
+    onSend() {},
+    onAbort() {},
+    onToolPresetChange() {},
+    isStreaming: false,
+    toolPreset: "none",
+  });
+
+  assert.match(html, /title="Change tool preset: Chat only"/);
+  assert.match(html, />Chat only<\/span>/);
+});
+
+test("simple mode hides the model picker even when a model is available", () => {
   const html = renderToStaticMarkup(
     React.createElement(
       I18nProvider,
@@ -500,18 +557,16 @@ test("keeps the model selector visible when a model error leaves no options", ()
         onAbort() {},
         onModelChange() {},
         isStreaming: false,
-        modelError: "Invalid models.json schema",
-        modelList: [],
-        modelNames: {},
+        model: { provider: "deepseek", modelId: "deepseek-v4-flash" },
+        modelList: [{ provider: "deepseek", id: "deepseek-v4-flash", name: "DeepSeek V4 Flash" }],
       }),
     ),
   );
 
-  assert.match(html, />No models</);
-  assert.match(html, /title="No available models"/);
+  assert.doesNotMatch(html, /DeepSeek V4 Flash/);
 });
 
-test("renders the read-only tool preset as the active selection", () => {
+test("simple mode hides the tool preset control", () => {
   const html = renderToStaticMarkup(
     React.createElement(
       I18nProvider,
@@ -526,27 +581,8 @@ test("renders the read-only tool preset as the active selection", () => {
     ),
   );
 
-  assert.match(html, /title="Change tool preset: read-only"/);
-  assert.match(html, />read-only<\/span>/);
-});
-
-test("renders the empty tool preset as Chat only", () => {
-  const html = renderToStaticMarkup(
-    React.createElement(
-      I18nProvider,
-      null,
-      React.createElement(ChatInput, {
-        onSend() {},
-        onAbort() {},
-        onToolPresetChange() {},
-        isStreaming: false,
-        toolPreset: "none",
-      }),
-    ),
-  );
-
-  assert.match(html, /title="Change tool preset: Chat only"/);
-  assert.match(html, />Chat only<\/span>/);
+  assert.doesNotMatch(html, /Change tool preset/);
+  assert.doesNotMatch(html, />read-only<\/span>/);
 });
 
 test("renders the compact composer with the standard Send button and no session controls", () => {
@@ -605,21 +641,15 @@ test("picked files go to the chat's attach handler, or attach as images without 
 });
 
 test("shows and locks the optimistic model while a switch is pending", () => {
-  const html = renderToStaticMarkup(
-    React.createElement(
-      I18nProvider,
-      null,
-      React.createElement(ChatInput, {
-        onSend() {},
-        onAbort() {},
-        onModelChange() {},
-        isStreaming: false,
-        model: { provider: "deepseek", modelId: "deepseek-v4-flash" },
-        modelList: [{ provider: "deepseek", id: "deepseek-v4-flash", name: "DeepSeek V4 Flash" }],
-        modelSwitching: true,
-      }),
-    ),
-  );
+  const html = renderChatInputFull({
+    onSend() {},
+    onAbort() {},
+    onModelChange() {},
+    isStreaming: false,
+    model: { provider: "deepseek", modelId: "deepseek-v4-flash" },
+    modelList: [{ provider: "deepseek", id: "deepseek-v4-flash", name: "DeepSeek V4 Flash" }],
+    modelSwitching: true,
+  });
 
   assert.match(html, /title="Switching model"/);
   assert.match(html, /aria-busy="true"/);

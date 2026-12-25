@@ -101,3 +101,55 @@ test("hidden=1 also lists ignored and name-list entries with their reason, never
     [{ name: "node_modules", hidden: "excluded" }, { name: "src", hidden: undefined }],
   );
 });
+
+test("the work directory is created on its first listing (first run)", async () => {
+  // Point homedir() at a throwaway home so the route's default root is a
+  // temp path, and drop the allowed-roots cache so it recomputes under it.
+  const previousHome = process.env.HOME;
+  const fakeHome = fs.realpathSync(fs.mkdtempSync(path.join(root, "home-")));
+  const workRoot = path.join(fakeHome, "files");
+  process.env.HOME = fakeHome;
+  globalThis.__piAllowedRootsCache = undefined;
+  try {
+    assert.ok(!fs.existsSync(workRoot));
+    const response = await request(workRoot, "list");
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { entries: [], path: workRoot });
+    assert.ok(fs.statSync(workRoot).isDirectory());
+    // A second listing is a plain (now-existing) directory listing.
+    const again = await request(workRoot, "list");
+    assert.equal(again.status, 200);
+    assert.deepEqual((await again.json()).entries, []);
+  } finally {
+    globalThis.__piAllowedRootsCache = undefined;
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+  }
+});
+
+test("the workspace is created on its first listing (simple-mode first run)", async () => {
+  // The simple-mode panel roots at the workspace (~/files/工作区); a fresh home
+  // has it missing, so the first listing makes it, as with the work directory.
+  const previousHome = process.env.HOME;
+  const fakeHome = fs.realpathSync(fs.mkdtempSync(path.join(root, "home-ws-")));
+  const workspace = path.join(fakeHome, "files", "工作区");
+  process.env.HOME = fakeHome;
+  globalThis.__piAllowedRootsCache = undefined;
+  try {
+    assert.ok(!fs.existsSync(workspace));
+    const response = await request(workspace, "list");
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { entries: [], path: workspace });
+    assert.ok(fs.statSync(workspace).isDirectory());
+    // The work directory comes with it.
+    assert.ok(fs.statSync(path.join(fakeHome, "files")).isDirectory());
+    // A second listing is a plain (now-existing) directory listing.
+    const again = await request(workspace, "list");
+    assert.equal(again.status, 200);
+    assert.deepEqual((await again.json()).entries, []);
+  } finally {
+    globalThis.__piAllowedRootsCache = undefined;
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+  }
+});

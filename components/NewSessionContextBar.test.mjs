@@ -47,7 +47,7 @@ test("the bar shows the project's name and the worktree's branch as two menu but
   assert.match(html, /^<div class="new-session-context"><div class="project-picker is-inline" role="group" aria-label="New session location"><button /);
   assert.equal((html.match(/New session location/g) ?? []).length, 1);
   // The project: a 12px folder icon, its name in code type, a chevron; the
-  // full path is the tooltip (and the menu's rows), never the button's text.
+  // full path is the tooltip, never the button's text.
   assert.match(html, /<button type="button" class="project-picker-button is-project" title="\/work\/app" aria-haspopup="menu" aria-expanded="false"><svg width="12" height="12"[^>]*class="project-picker-icon" aria-hidden="true"><path d="M3 8a2[^"]*"><\/path><\/svg><span class="project-picker-name"><span class="project-picker-leaf">app<\/span><\/span><svg width="9" height="9"[^>]*class="project-picker-chevron sidebar-icon-down" aria-hidden="true">/);
   assert.doesNotMatch(html, /project-picker-path"><span>\/work\/app</);
   // The worktree: the branch icon (the accent for a linked checkout), the
@@ -65,11 +65,11 @@ test("the project's name is the menus': its display name, else its folder's, its
   const twins = { ...context, projects: [{ key: "app-key", root: "/work/app" }, { key: "other", root: "/other/app" }] };
   // The parent and "/" outside the name's own span: the parent is cut first.
   assert.match(render({ context: twins }), /<span class="project-picker-name"><span class="project-picker-parent">work<\/span>\/<span class="project-picker-leaf">app<\/span><\/span>/);
-  // A project the user named: that name alone, the path still the tooltip.
+  // A project the user named: that name alone, as a label, the path still the tooltip.
   const named = { ...twins, project: { ...context.project, alias: "Thermal <b>Models</b>" } };
   const html = render({ context: named });
-  assert.match(html, /title="\/work\/app"[^>]*><svg[^>]*>[\s\S]*?<\/svg><span class="project-picker-name"><span class="project-picker-leaf">Thermal &lt;b&gt;Models&lt;\/b&gt;<\/span><\/span>/);
-  assert.doesNotMatch(html, /project-picker-parent|is-alias/);
+  assert.match(html, /title="\/work\/app"[^>]*><svg[^>]*>[\s\S]*?<\/svg><span class="project-picker-label is-alias">Thermal &lt;b&gt;Models&lt;\/b&gt;<\/span>/);
+  assert.doesNotMatch(html, /project-picker-parent/);
   // A name only the list knows (a move names its project by key and root).
   const listed = { ...context, projects: [{ key: "app-key", root: "/work/app", alias: "Listed" }] };
   assert.match(render({ context: listed }), /<span class="project-picker-name"><span class="project-picker-leaf">Listed<\/span><\/span>/);
@@ -96,11 +96,6 @@ test("client code stays parseable by Safari 16.2 and its CSS flat", () => {
   assert.ok(header.length > 0 && rules.length > header.length);
   // An @media or @container block is not nesting; Safari 16.2 reads both.
   assert.doesNotMatch(rules.replace(/@(?:media|container)[^{]*\{/g, ""), /\{[^}]*\{|&/, "no nested rules");
-  // The link's box: padding offset by equal negative margins, so hover and
-  // focus never move the line.
-  const update = header.match(/\.new-session-update \{[^}]*\smargin: -(\d+)px -(\d+)px;\s*padding: (\d+)px (\d+)px;/);
-  assert.ok(update);
-  assert.deepEqual([update[1], update[2]], [update[3], update[4]]);
   // The bar is pulled left by the project button's own padding, so its
   // folder icon stands on the logo's and the composer card's edge.
   const row = header.match(/\.new-session-context \{[^}]*\smargin: 0 0 \d+px -(\d+)px;/);

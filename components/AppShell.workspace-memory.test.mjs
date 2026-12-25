@@ -541,3 +541,58 @@ test("a new session puts the caret in the fresh composer on desktop only (#1313)
   context.navigate.handleNewSession("kb-2", "/p1");
   assert.equal(frames.length, 0);
 });
+
+test("a pick's own cwd report never closes it or re-opens the remembered session", () => {
+  const callbacks = [
+    callbackBody("restoreWorkspaceContext", "handleCwdChange"),
+    callbackBody("handleCwdChange", "handleSelectSession"),
+  ].join("\n");
+  // The picked session lives in /p1. The sidebar reports that cwd, but the
+  // identity it names lags the session's (a stale validated entry): /p1-stale.
+  // A remembered session sits under that stale key — exactly what the project
+  // switch branch would resurrect and snap the pick back to.
+  const picked = { id: "picked", cwd: "/p1", projectKey: "/p1" };
+  const remembered = { id: "remembered", cwd: "/p2", projectKey: "/p1-stale" };
+  const context = vm.createContext({
+    noteSessionNavigation() {},
+    ...draftStore,
+    crypto: globalThis.crypto,
+    URLSearchParams,
+    window: { location: { pathname: "/", search: "?session=picked" } },
+    router: { replace() {} },
+    fetch: () => new Promise(() => {}),
+    getLastOpenSession: (key) => (key === "/p1-stale" ? remembered.id : null),
+    clearLastOpen() {},
+    workspaceKeyOf: (value) => value.projectKey ?? value.cwd,
+    useCallback: (callback) => callback,
+    changeFileWorkspace() {},
+    activeNewSessionDraftKeyRef: { current: null },
+    activeProjectKeyRef: { current: "/p1" },
+    workspaceRestoreTokenRef: { current: 0 },
+    suppressCwdBumpRef: { current: false },
+    skipWorkspaceRestoreRef: { current: false },
+    activeCwd: "/p2",
+    newSessionCwd: null,
+    newSessionDraftId: "first",
+    selectedSession: picked,
+    sessionCatalog: [picked, remembered],
+    sessionKey: 0,
+  });
+  context.invalidateWorkspaceRestore = () => context.workspaceRestoreTokenRef.current++;
+  for (const [setter] of callbacks.matchAll(/\bset[A-Z]\w*(?=\()/g)) {
+    const state = setter[3].toLowerCase() + setter.slice(4);
+    context[setter] = (value) => {
+      context[state] = typeof value === "function" ? value(context[state]) : value;
+    };
+  }
+  vm.runInContext(stripTypeScriptTypes(`${callbacks}
+    globalThis.navigate = { handleCwdChange };
+  `), context);
+
+  // handleSelectSession already adopted the picked project; the sidebar's own
+  // report of that cwd (with the lagging key) must not be read as a switch.
+  context.navigate.handleCwdChange("/p1", "/p1", "/p1-stale");
+  assert.equal(context.selectedSession?.id, "picked", "the picked session stays, not the remembered one");
+  assert.equal(context.activeCwd, "/p1");
+  assert.equal(context.sessionKey, 0, "the pick's own report does not remount the chat");
+});
